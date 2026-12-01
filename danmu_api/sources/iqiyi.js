@@ -488,9 +488,14 @@ export default class IqiyiSource extends BaseSource {
    * @returns {string} 含集数的分集标题
    */
   _ensureEpisodeNumber(title, animeTitle, order) {
-    if (extractEpisodeNumberFromTitle(title) !== null) return title;
     // 缺少分集序号时无法补全，保持标题原样
     if (!Number.isInteger(order) || order <= 0) return title;
+    const titleNumber = extractEpisodeNumberFromTitle(title);
+    if (titleNumber !== null) {
+      if (titleNumber === order) return title;
+      return title.replace(/第(\d+)([集话回])/, (label, number, unit) =>
+        Number(number) === titleNumber ? `第${order}${unit}` : label);
+    }
     // 作品名去掉年份与类型后缀后再与分集标题比对，避免拼接出来的名字对不上
     const animeName = extractAnimeTitle(animeTitle || "");
     const prefix = animeName && title.startsWith(animeName) ? animeName : "";

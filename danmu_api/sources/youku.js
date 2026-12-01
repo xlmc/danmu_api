@@ -420,8 +420,10 @@ export default class YoukuSource extends BaseSource {
 
     // 格式化分集标题
     const formattedEpisodes = filteredEpisodes.map((ep, index) => {
-      const episodeIndex = (mediaType === 'anime' || mediaType === 'drama') && /^\d+$/.test(String(ep.stage))
-        ? Number(ep.stage) : index + 1;
+      const platformNumber = (mediaType === 'anime' || mediaType === 'drama')
+        ? [ep.stage, ep.seq].find(value => /^\d+$/.test(String(value)) && Number(value) > 0)
+        : undefined;
+      const episodeIndex = platformNumber === undefined ? index + 1 : Number(platformNumber);
       const title = this._formatEpisodeTitle(ep, episodeIndex, mediaType);
 
       return {
