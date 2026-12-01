@@ -784,3 +784,16 @@ test('a yearless request keeps the selected version despite a same-title cached 
   assert.equal(explicitId.isMatched, true);
   assert.equal(explicitId.matches[0].animeId, drama.animeId, 'an explicit TMDB identity still takes precedence');
 });
+
+test('续季使用全剧首播年份时匹配第三季', async () => {
+  const title = 'Classroom of the Elite';
+  const third = fixtureAnime(title + ' 第三季', 2024, 803);
+  const first = fixtureAnime(title, 2017, 801);
+  const tmdb = {results:[{id:803,name:title,first_air_date:'2017-07-12'}],
+    details:{id:803,name:title,first_air_date:'2017-07-12',seasons:[
+      {season_number:1,air_date:'2017-07-12'}, {season_number:3,air_date:'2024-01-03'}]}};
+  const offline = await adaptiveFixture(title + ' (2017) - S03E01', () => [first, third], {env:{TMDB_API_KEY:'',PROXY_URL:''}});
+  assert.equal(offline.data.matches?.[0]?.animeId, third.animeId);
+  const result = await adaptiveFixture(title + ' (2017) - S03E01', () => [first, third], {tmdb});
+  assert.equal(result.data.matches?.[0]?.animeId, third.animeId);
+});

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { Envs } from './configs/envs.js';
 import { Globals } from './configs/globals.js';
 import HanjutvSource from './sources/hanjutv.js';
 import { cleanSearchQuery, stripSeasonMarker } from './utils/tmdb-util.js';
@@ -676,4 +677,19 @@ test('百分比链接和规则连续偏移复用时长，冷暖缓存端点一�
     assert.equal(reply.videoDuration,121); assert.equal(Number(reply.comments[0].p.split(',')[0]),108.9);
     assert.equal(durationCalls,i,'单次请求只读取一次时长');
   }
+});
+
+test('平台声明的分集号能纠正爱奇艺错标，也能补齐优酷跳集', () => {
+  assert.equal(ensureNumber('作品 第183话', '作品', 182), '作品 第182话');
+  const episodes = [{title:'开场',stage:'3',seq:1}, {title:'重逢',seq:'7'}];
+  const youku = new YoukuSource();
+  assert.deepEqual(youku._processAndFormatEpisodes(episodes, 'anime').map(ep => ep.episodeIndex), [3, 7]);
+  assert.deepEqual(youku._processAndFormatEpisodes(episodes, 'variety').map(ep => ep.episodeIndex), [1, 2]);
+});
+
+test('默认分集过滤保留邮局正片并过滤熟人局', () => {
+  Globals.init({EPISODE_TITLE_FILTER:''});
+  const filter = Envs.resolveEpisodeTitleFilter();
+  assert.equal(filter.test('去邮局帮妈妈寄信'), false);
+  assert.equal(filter.test('奔跑吧熟人局'), true);
 });
