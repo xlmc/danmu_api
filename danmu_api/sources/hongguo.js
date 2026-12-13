@@ -27,16 +27,21 @@ const CLIENT_CONFIG = {
     "api5-normal-sinfonlineb.fqnovel.com",
     "api5-normal-hl.fqnovel.com",
   ]),
+  // 设备身份是风控的最小单位，被拒绝时按数组顺序轮换
+  deviceIds: Object.freeze([
+    "7928471365018246",
+    "6382057194436712",
+    "8157392046813507",
+  ]),
   baseQuery: {
     iid: "4439167111854618",
-    device_id: "4439167111850522",
     channel: "huawei_8662_64",
     device_type: "V2284A",
     cdid: "6100e9f9-a1a0-4f65-ab47-94f5b41b8efb",
     aid: "8662",
     app_name: "novelread",
-    version_code: "72932",
-    version_name: "7.2.9.32",
+    version_code: "72232",
+    version_name: "7.2.2.32",
     device_platform: "android",
     ac: "wifi",
     os: "android",
@@ -68,6 +73,20 @@ const CLIENT_CONFIG = {
     "sdk-version": "2",
   },
 };
+
+// 日志中只保留设备 ID 尾号，避免整串身份写入日志
+function maskDeviceId(value) {
+  const text = String(value || "");
+  return text.length <= 4 ? "****" : `***${text.slice(-4)}`;
+}
+
+// 空响应 / code=53 等设备身份被拒绝的场景：request() 据此换下一个设备 ID 重试
+function createRotatableDeviceError(message, name) {
+  const error = new Error(message);
+  if (name) error.name = name;
+  error.rotateDevice = true;
+  return error;
+}
 
 const WEB_ORIGIN = "https://hongguoduanju.com";
 const WEB_BROWSER_HEADERS = Object.freeze({
@@ -734,6 +753,7 @@ export default class HongguoSource extends BaseSource {
   constructor() {
     super();
     this.preferredApiHost = CLIENT_CONFIG.apiHosts[0];
+    this.preferredDeviceId = CLIENT_CONFIG.deviceIds[0];
     this.nextRequestAt = 0;
     this.playerEpisodeResolutions = new Map();
     this.activeCommentRequests = 0;
@@ -746,8 +766,13 @@ export default class HongguoSource extends BaseSource {
     this.seriesDanmuCache = new Map();
   }
 
-  buildUrl(path, extraQuery = {}, apiHost = this.preferredApiHost) {
-    const query = { ...CLIENT_CONFIG.baseQuery, ...extraQuery, _rticket: String(Date.now()) };
+  buildUrl(path, extraQuery = {}, apiHost = this.preferredApiHost, deviceId = this.preferredDeviceId) {
+    const query = {
+      ...CLIENT_CONFIG.baseQuery,
+      ...extraQuery,
+      device_id: deviceId || CLIENT_CONFIG.deviceIds[0],
+      _rticket: String(Date.now()),
+    };
     return `https://${apiHost || CLIENT_CONFIG.apiHosts[0]}${path}?${buildQueryString(query)}`;
   }
 
@@ -755,6 +780,13 @@ export default class HongguoSource extends BaseSource {
     const preferred = this.preferredApiHost;
     if (!preferred || !CLIENT_CONFIG.apiHosts.includes(preferred)) return [...CLIENT_CONFIG.apiHosts];
     return [preferred, ...CLIENT_CONFIG.apiHosts.filter((host) => host !== preferred)];
+  }
+
+  // 设备轮换顺序：优先沿用上次成功的设备身份，其余按配置顺序
+  getDeviceIds() {
+    const preferred = this.preferredDeviceId;
+    if (!preferred || !CLIENT_CONFIG.deviceIds.includes(preferred)) return [...CLIENT_CONFIG.deviceIds];
+    return [preferred, ...CLIENT_CONFIG.deviceIds.filter((deviceId) => deviceId !== preferred)];
   }
 
   parseApiResponse(response) {
@@ -765,12 +797,18 @@ export default class HongguoSource extends BaseSource {
       throw new Error(`接口返回 ${status}`);
     }
     if (typeof response.data !== "string") {
-      if (!response.data || typeof response.data !== "object") throw new Error(`无效响应 (${status})`);
+      if (!response.data || typeof response.data !== "object") {
+        // 空响应通常意味着当前设备身份被平台静默拒绝
+        if (response.data == null || response.data === "") {
+          throw createRotatableDeviceError(`接口返回空响应 (${status})`, "HongguoEmptyResponseError");
+        }
+        throw new Error(`无效响应 (${status})`);
+      }
       return response.data;
     }
 
     const text = response.data.trim();
-    if (!text) throw new Error(`接口返回空响应 (${status})`);
+    if (!text) throw createRotatableDeviceError(`接口返回空响应 (${status})`, "HongguoEmptyResponseError");
     try {
       const result = JSON.parse(text);
       if (!result || typeof result !== "object") throw new Error("JSON 根节点不是对象");
@@ -794,6 +832,12 @@ export default class HongguoSource extends BaseSource {
     if (code == null || code === 0) return;
     const message = String(payload.message || payload.msg || "未知错误");
     const normalizedMessage = message.toLowerCase();
+    // code=53 为设备身份被拒绝，换设备 ID 通常可继续；其余鉴权错误换设备无意义
+    const deviceRejected = Number(code) === 53 ||
+      ["device_id", "device id", "设备id", "设备标识", "设备身份"].some((word) => normalizedMessage.includes(word));
+    if (deviceRejected) {
+      throw createRotatableDeviceError(`设备身份被拒绝 code=${code}: ${message}`, "HongguoDeviceRejectedError");
+    }
     const authFailed = [401, 403, 8, 1001].includes(Number(code)) ||
       ["token", "login", "登录", "未登录", "expire"].some((word) => normalizedMessage.includes(word));
     if (authFailed) throw new Error(`鉴权失败 code=${code}: ${message}`);
@@ -815,71 +859,92 @@ export default class HongguoSource extends BaseSource {
 
   async request(method, path, { body = null, extraQuery = {}, comment = false, deadline = Infinity } = {}) {
     const apiHosts = this.getApiHosts();
+    // 设备身份是风控的最小单位：被拒绝（空响应 / code=53）时换下一个设备 ID 重走线路
+    const deviceIds = this.getDeviceIds();
     const failures = [];
     const payload = body == null ? null : JSON.stringify(body);
-    for (let index = 0; index < apiHosts.length; index++) {
-      const apiHost = apiHosts[index];
-      // 风控冷却是按设备身份生效的（与具体主机无关），在主机内做有限次退避重试，之后再切换线路
-      const maxAttempts = 3;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        if (Date.now() >= deadline) throw new Error("红果搜索超时");
-        try {
-          const url = this.buildUrl(path, extraQuery, apiHost);
-          const headers = {};
-          for (const [key, value] of Object.entries(CLIENT_CONFIG.sessionHeaders)) {
-            if (value) headers[key] = String(value);
-          }
-          headers["content-type"] = "application/json; charset=utf-8";
-          if (comment) {
-            headers["comment-source"] = String(COMMENT_SOURCE);
-            headers["server-channel"] = String(SERVER_CHANNEL);
-            headers["x-ss-stub"] = "";
-          } else if (payload != null) {
-            headers["x-ss-stub"] = md5(stringToUtf8Bytes(payload)).toUpperCase();
-          }
-          Object.assign(headers, signHongguoRequest(url, { headers }));
-          const releaseCommentSlot = comment ? await this.acquireCommentSlot() : null;
-          // 弹幕请求同样需要节流，避免分页/整剧连发触发风控
-          if (comment) await this.throttle(COMMENT_THROTTLE_MS, COMMENT_THROTTLE_JITTER_MS);
-          else await this.throttle(600, 401, deadline);
-          const timeout = Math.min(30000, deadline - Date.now());
-          if (timeout <= 0) throw new Error("红果搜索超时");
-          let response;
-          try {
-            const signal = Number.isFinite(deadline) ? AbortSignal.timeout(timeout) : undefined;
-            response = method === "GET"
-              ? await httpGet(url, { headers, timeout, signal })
-              : await httpPost(url, payload, { headers, timeout, signal });
-          } finally {
-            if (releaseCommentSlot) releaseCommentSlot();
-          }
-          const result = this.parseApiResponse(response);
-          const responseError = this.checkResponse(result);
-          if (responseError) throw responseError;
-          this.preferredApiHost = apiHost;
-          return result;
-        } catch (error) {
+    for (let deviceIndex = 0; deviceIndex < deviceIds.length; deviceIndex++) {
+      const deviceId = deviceIds[deviceIndex];
+      let deviceRejected = false;
+      for (let index = 0; index < apiHosts.length; index++) {
+        const apiHost = apiHosts[index];
+        // 风控冷却是按设备身份生效的（与具体主机无关），在主机内做有限次退避重试，之后再切换线路
+        const maxAttempts = 3;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
           if (Date.now() >= deadline) throw new Error("红果搜索超时");
-          if (error && error.coolDownMs) {
-            // 遵守服务端给出的冷却时间并稍作随机，退避后重试当前主机
-            log("warn", `[Hongguo] ${apiHost} 触发风控冷却 ${Math.round(error.coolDownMs / 1000)}s，退避后重试`);
-            const delay = error.coolDownMs + Math.floor(Math.random() * 1000);
-            if (Date.now() + delay >= deadline) throw new Error("红果搜索预算不足，停止冷却重试");
-            await sleep(delay);
-            if (attempt < maxAttempts - 1) continue;
+          try {
+            const url = this.buildUrl(path, extraQuery, apiHost, deviceId);
+            const headers = {};
+            for (const [key, value] of Object.entries(CLIENT_CONFIG.sessionHeaders)) {
+              if (value) headers[key] = String(value);
+            }
+            headers["content-type"] = "application/json; charset=utf-8";
+            if (comment) {
+              headers["comment-source"] = String(COMMENT_SOURCE);
+              headers["server-channel"] = String(SERVER_CHANNEL);
+              headers["x-ss-stub"] = "";
+            } else if (payload != null) {
+              headers["x-ss-stub"] = md5(stringToUtf8Bytes(payload)).toUpperCase();
+            }
+            Object.assign(headers, signHongguoRequest(url, { headers }));
+            const releaseCommentSlot = comment ? await this.acquireCommentSlot() : null;
+            // 弹幕请求同样需要节流，避免分页/整剧连发触发风控
+            if (comment) await this.throttle(COMMENT_THROTTLE_MS, COMMENT_THROTTLE_JITTER_MS);
+            else await this.throttle(600, 401, deadline);
+            const timeout = Math.min(30000, deadline - Date.now());
+            if (timeout <= 0) throw new Error("红果搜索超时");
+            let response;
+            try {
+              const signal = Number.isFinite(deadline) ? AbortSignal.timeout(timeout) : undefined;
+              response = method === "GET"
+                ? await httpGet(url, { headers, timeout, signal })
+                : await httpPost(url, payload, { headers, timeout, signal });
+            } finally {
+              if (releaseCommentSlot) releaseCommentSlot();
+            }
+            const result = this.parseApiResponse(response);
+            const responseError = this.checkResponse(result);
+            if (responseError) throw responseError;
+            this.preferredApiHost = apiHost;
+            this.preferredDeviceId = deviceId;
+            return result;
+          } catch (error) {
+            if (Date.now() >= deadline) throw new Error("红果搜索超时");
+            if (error && error.coolDownMs) {
+              // 遵守服务端给出的冷却时间并稍作随机，退避后重试当前主机
+              log("warn", `[Hongguo] ${apiHost} 触发风控冷却 ${Math.round(error.coolDownMs / 1000)}s，退避后重试`);
+              const delay = error.coolDownMs + Math.floor(Math.random() * 1000);
+              if (Date.now() + delay >= deadline) throw new Error("红果搜索预算不足，停止冷却重试");
+              await sleep(delay);
+              if (attempt < maxAttempts - 1) continue;
+            }
+            const message = error && error.message ? error.message : String(error);
+            failures.push({ deviceId, host: apiHost, message });
+            if (error && error.rotateDevice) {
+              // 设备身份被拒绝时换设备比换线路更有效，直接结束当前线路的尝试
+              deviceRejected = true;
+              const nextDeviceId = deviceIds[deviceIndex + 1];
+              if (nextDeviceId) {
+                log("warn", `[Hongguo] 设备身份 ${maskDeviceId(deviceId)} 不可用，切换到 ${maskDeviceId(nextDeviceId)}: ${message}`);
+              }
+              break;
+            }
+            const nextApiHost = apiHosts[index + 1];
+            if (nextApiHost) {
+              log("warn", `[Hongguo] ${apiHost} 请求失败，切换到 ${nextApiHost}: ${message}`);
+            }
+            break;
           }
-          const message = error && error.message ? error.message : String(error);
-          failures.push({ host: apiHost, message });
-          const nextApiHost = apiHosts[index + 1];
-          if (nextApiHost) {
-            log("warn", `[Hongguo] ${apiHost} 请求失败，切换到 ${nextApiHost}: ${message}`);
-          }
-          break;
         }
+        if (deviceRejected) break;
       }
+      if (deviceRejected) continue;
+      break;
     }
+    const attemptedDeviceCount = new Set(failures.map(({ deviceId }) => deviceId)).size;
+    const attemptedHostCount = new Set(failures.map(({ host }) => host)).size;
     const details = failures.map(({ host, message }) => `${host}: ${message}`).join(" | ");
-    const requestError = new Error(`红果请求失败，${apiHosts.length} 条线路均不可用: ${details}`);
+    const requestError = new Error(`红果请求失败，${attemptedDeviceCount} 个设备身份、${attemptedHostCount} 条线路均不可用: ${details}`);
     requestError.name = "HongguoHostError";
     requestError.failures = failures;
     throw requestError;
@@ -889,6 +954,48 @@ export default class HongguoSource extends BaseSource {
     const deadline = Date.now() + SEARCH_BUDGET_MS;
     const results = [];
     const seen = new Set();
+    try {
+      // App 搜索接口一次可取多条且字段可直接归一，优先调用；被风控时再退回官网搜索
+      let offset = 0;
+      let passback = "";
+      let searchId = "";
+      for (let page = 0; page < 12 && results.length < MAX_SEARCH_ITEMS && Date.now() < deadline; page++) {
+        const params = {
+          query: keyword,
+          tab_name: "feed",
+          search_source: "1",
+          offset: String(offset),
+          count: "10",
+          use_correct: "true",
+        };
+        if (passback) params.passback = passback;
+        if (searchId) params.search_id = searchId;
+        const payload = await this.request("GET", "/reading/bookapi/search/tab/v", { extraQuery: params, deadline });
+        const tabs = payload.search_tabs || [];
+        if (!tabs.length) break;
+        const tab = tabs[0];
+        const data = tab.data || [];
+        for (const cell of data) {
+          const item = parseSearchCell(cell);
+          if (!item || seen.has(item.seriesId)) continue;
+          seen.add(item.seriesId);
+          results.push(item);
+          if (results.length >= MAX_SEARCH_ITEMS) break;
+        }
+        offset = tab.next_offset == null ? offset : tab.next_offset;
+        passback = tab.passback || passback;
+        searchId = tab.search_id || searchId;
+        if (!tab.has_more || !data.length) break;
+      }
+    } catch (error) {
+      log("error", `[Hongguo] 搜索失败: ${error.message}`);
+      // 预算耗尽时不再浪费时间在官网搜索上，直接交付已有结果
+      if (Date.now() >= deadline) return results;
+    }
+    if (results.length) {
+      log("info", `[Hongguo] 搜索找到 ${results.length} 个结果`);
+      return results;
+    }
     try {
       // 官网已改为客户端渲染，搜索页 HTML 不再内嵌 searchList，需直接调用其搜索接口
       for (let page = 1; page <= 3 && results.length < MAX_SEARCH_ITEMS && Date.now() < deadline; page++) {
@@ -915,45 +1022,7 @@ export default class HongguoSource extends BaseSource {
         .map(normalizeWebSearchItem).filter(Boolean);
       if (items.length) return items.slice(0, MAX_SEARCH_ITEMS);
     } catch (error) { log("warn", `[Hongguo] web search SSR unavailable: ${error.message}`); }
-    if (Date.now() >= deadline) return results;
-    try {
-      let offset = 0;
-      let passback = "";
-      let searchId = "";
-      for (let page = 0; page < 12 && results.length < MAX_SEARCH_ITEMS && Date.now() < deadline; page++) {
-        const params = {
-          query: keyword,
-          tab_name: "feed",
-          search_source: "1",
-          offset: String(offset),
-          count: "0",
-          use_correct: "true",
-        };
-        if (passback) params.passback = passback;
-        if (searchId) params.search_id = searchId;
-        const payload = await this.request("GET", "/reading/bookapi/search/tab/v", { extraQuery: params, deadline });
-        const tabs = payload.search_tabs || [];
-        if (!tabs.length) break;
-        const tab = tabs[0];
-        const data = tab.data || [];
-        for (const cell of data) {
-          const item = parseSearchCell(cell);
-          if (!item || seen.has(item.seriesId)) continue;
-          seen.add(item.seriesId);
-          results.push(item);
-          if (results.length >= MAX_SEARCH_ITEMS) break;
-        }
-        offset = tab.next_offset == null ? offset : tab.next_offset;
-        passback = tab.passback || passback;
-        searchId = tab.search_id || searchId;
-        if (!tab.has_more || !data.length) break;
-      }
-      log("info", `[Hongguo] 搜索找到 ${results.length} 个结果`);
-      return results;
-    } catch (error) {
-      log("error", `[Hongguo] 搜索失败: ${error.message}`);
-      return results;
-    }
+    return results;
   }
 
   async getEpisodes(seriesId) {

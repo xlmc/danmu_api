@@ -513,7 +513,8 @@ test('Hongguo searches the web API, deduplicates pages and retains results if a 
     return mockResponse({ searchList: page === 1 ? [webSeries('1')] : [webSeries('1'), webSeries('2')] });
   });
   assert.deepEqual((await source.search('测试 短剧')).map(item => item.seriesId), ['1', '2']);
-  assert.deepEqual(calls, Array(3).fill('/api/search/result/'));
+  // App 搜索接口优先调用，空响应后再退回官网搜索三页
+  assert.deepEqual(calls, ['/reading/bookapi/search/tab/v', ...Array(3).fill('/api/search/result/')]);
 });
 
 test('Hongguo keeps SSR fallback and shares one deadline across App fallback pages', async t => {
@@ -573,9 +574,14 @@ test('红果搜索和 SSR 兜底均发送浏览器头，仍遵守共享搜索预
     return mockResponse(url.pathname.includes('/api/search/') ? { searchList: [] } : `<script>{"searchList":${JSON.stringify([webSeries('ssr')])}}</script>`);
   });
   assert.equal((await source.search('测试'))[0].seriesId, 'ssr');
-  assert.equal(seen.length, 2);
-  assert.ok(seen.every(row => row.ua.includes('Mozilla') && row.referer === 'https://hongguoduanju.com/'));
-  assert.match(seen[0].accept, /application\/json/); assert.match(seen[1].accept, /text\/html/);
+  // App 搜索优先（每台线路各试一次），其后才是官网搜索接口与 SSR 兜底；浏览器头只用于官网两条链路
+  assert.ok(seen.some(row => row.path === '/reading/bookapi/search/tab/v'));
+  const webRows = seen.filter(row => row.path === '/api/search/result/');
+  const ssrRows = seen.filter(row => row.path.startsWith('/search/'));
+  assert.equal(webRows.length, 1);
+  assert.equal(ssrRows.length, 1);
+  assert.ok(webRows.every(row => row.ua.includes('Mozilla') && row.referer === 'https://hongguoduanju.com/'));
+  assert.match(webRows[0].accept, /application\/json/); assert.match(ssrRows[0].accept, /text\/html/);
 });
 
 test('腾讯搜索补全相关分区的多季并排除无关和重复候选', async t => {
