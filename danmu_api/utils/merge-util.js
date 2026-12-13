@@ -216,7 +216,8 @@ const RegexStore = {
         SEASON_MATCH:        /(?:^|\s)(?:第|S)\s*(\d+)\s*[季S]/i,
         NUM_STRATEGY_A:      /(?:第|s)\s*(\d+)\s*[季s]\s*(?:第|ep|e)\s*(\d+)/i,
         NUM_STRATEGY_B:      /(?:ep|e|vol|episode|chapter|no|part|第)\s*(\d+(\.\d+)?)(?:\s*[话話集])?(?!\s*[季期部])/i,
-        NUM_STRATEGY_C:      /(?:^|\s)(?:第)?(\d+(\.\d+)?)(?:话|集|\s|$)/,
+        // 集号前可接书名号等收尾符号，后可接非「季/期/部」的汉字（如「《假面骑士ZZZ（普通话）》01开始」）
+        NUM_STRATEGY_C:      /(?:^|\s|[》」』）)】])(?:第)?(\d+(\.\d+)?)(?:话|集|\s|$|(?![季期部])[\u4e00-\u9fa5])/,
         MAP_EXCLUDE_KEYWORDS:/(?:^|\s)(?:PV|OP|ED|SP|Special|Drama|OAD|OVA|Opening|Ending|特番|特典|Behind\s+the\s+Scenes|Making|Interview)(?:\s|$|[:：])/i,
         SINK_TITLE_STRICT:   /^(?:S\d+|C\d+|SP\d*|OP\d*|ED\d*|PV\d*|Trailers?|Interview|Making|特番|特典)(?:\s|$|[:：.\-]|\u3000)/i
     },
@@ -2039,9 +2040,15 @@ function getMatchingCustomRule(pAnime, sAnime) {
         cleanRule = stripSeasonAndTypeNoise(cleanRule);
 
         // 终极清洗：使用 common-util 的 stripNonTitleChars 规范化所有标点与特殊符号
+        // 配音版本词归一：入池标题已统一成「（国语版）」等写法，旧规则里可能仍写「普通话版」「港配」，两侧都归一后再比对
+        const normalizeDubVersionTerms = (text) => text
+            .replace(/(?:普通话|国配|中配|中文配音|国语)(?:版|配音)?/g, '国语')
+            .replace(/(?:粤语|粤配|港配|港语)(?:版|配音)?/g, '粤语')
+            .replace(/(?:台配|台语)(?:版|配音)?/g, '台配')
+            .replace(/(?:日配|日语)(?:版|配音)?/g, '日语');
         return {
-            target: stripNonTitleChars(cleanAnime).replace(/\s+/g, ''),
-            rule: stripNonTitleChars(cleanRule).replace(/\s+/g, '')
+            target: normalizeDubVersionTerms(stripNonTitleChars(cleanAnime).replace(/\s+/g, '')),
+            rule: normalizeDubVersionTerms(stripNonTitleChars(cleanRule).replace(/\s+/g, ''))
         };
     };
 

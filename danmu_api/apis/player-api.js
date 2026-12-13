@@ -21,7 +21,7 @@ import { stripLinkOffset } from "../utils/offset-util.js";
 import { applySearchKeywordMapping, ensureRemoteTitleMapping, ensureCachedRemoteTitleMapping, resolveLocalTitleMapping, resolveCachedRemoteTitleMapping } from "../utils/title-mapping-url-util.js";
 import { filterMappingQualifierCandidates, filterMappingTargetCandidates, collectAutoMatchCandidates } from "../utils/auto-match-mapping-util.js";
 import { ensureRemoteAutoMatchMapping, getCachedRemoteAutoMatchMappingRules } from "../utils/auto-match-mapping-url-util.js";
-import { extractEpisodeTitle, convertChineseNumber, parseFileName, extractReleaseGroups, createDynamicPlatformOrder, normalizeTitleForMatch, extractYear, candidateMediaType, isTheatricalTitle, workIdentityConflict, titleMatches, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractAnimeTitle, buildTitleKeywordQueries, compoundTitleMatches, getExplicitSeasonNumber } from "../utils/common-util.js";
+import { extractEpisodeTitle, convertChineseNumber, parseFileName, extractReleaseGroups, createDynamicPlatformOrder, normalizeTitleForMatch, extractYear, candidateMediaType, isTheatricalTitle, workIdentityConflict, titleMatches, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractAnimeTitle, buildTitleKeywordQueries, compoundTitleMatches, getExplicitSeasonNumber, formatDubVersionTitle, DUB_SOURCE_PATTERN } from "../utils/common-util.js";
 import { getTmdbMediaTitleById, getTmdbSeasonBoundaries, getDomesticPersonMetadataForTitle } from "../utils/tmdb-util.js";
 import { applyMergeLogic, MERGE_DELIMITER } from "../utils/merge-util.js";
 import { isVarietyBonusTitle } from '../utils/episode-category-util.js';
@@ -351,6 +351,18 @@ function checkEpisodeSatisfied(animesList, querySeason, queryEpisode, requestAni
 }
 
 /**
+ * 入池前统一标题的配音版本标注（如「（中配）」→「（国语版）」）
+ * 幂等：已规范化的标题原样返回；原始音轨（原版/原声）是 movie-version 的判定依据，保持原样不改写
+ * @param {string} animeTitle 源站条目名称
+ * @returns {string} 统一标注后的条目名称
+ */
+function normalizeDubVersionAnimeTitle(animeTitle) {
+  const text = String(animeTitle || '');
+  if (!text || DUB_SOURCE_PATTERN.test(text)) return text;
+  return formatDubVersionTitle(text);
+}
+
+/**
  * 执行配置数据源的并发请求与解析逻辑
  * 负责将获取的源站数据映射、过滤，并存入目标季度的动漫结果集合中
  * 各源并发执行 handleAnimes，完成后按 SOURCE_ORDER 顺序合并结果，确保优先级
@@ -400,7 +412,9 @@ async function executeSourceHandlers(resultData, queryTitle, targetAnimesList, r
     for (const anime of isolatedAnimes) {
       const identityKey = `${anime.source || ''}:${anime.animeId}`;
       if (!existingAnimeIds.has(identityKey)) {
-        targetAnimesList.push(anime);
+        // 入池前统一配音版本标注，保证同一条目在各源之间展示一致；未变化时仍用原对象
+        const animeTitle = normalizeDubVersionAnimeTitle(anime.animeTitle);
+        targetAnimesList.push(animeTitle === anime.animeTitle ? anime : { ...anime, animeTitle });
         existingAnimeIds.add(identityKey);
       }
     }

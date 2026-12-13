@@ -1304,13 +1304,21 @@ export function buildTmdbSeasonBoundaries(matches) {
   const best = [...baseMaps.entries()]
     .sort((a, b) => b[1].length - a[1].length)[0];
 
-  if (best[1].length < 2) return null;
-
-  best[1].sort((a, b) => a.startEpisode - b.startEpisode);
-  for (let i = 0; i < best[1].length; i++) {
-    best[1][i].order = i + 1;
+  // 同一 tv id 下起点 1 的条目（裸 tv/{id} 与 episode/1）只保留一条：续作重复收录裸基键时会产生多条起点 1，排序后使后续所有季位次整体错位
+  const seenStart = new Set();
+  const unique = [];
+  for (const entry of best[1]) {
+    if (seenStart.has(entry.startEpisode)) continue;
+    seenStart.add(entry.startEpisode);
+    unique.push(entry);
   }
-  return best[1];
+  if (unique.length < 2) return null;
+
+  unique.sort((a, b) => a.startEpisode - b.startEpisode);
+  for (let i = 0; i < unique.length; i++) {
+    unique[i].order = i + 1;
+  }
+  return unique;
 }
 
 /**

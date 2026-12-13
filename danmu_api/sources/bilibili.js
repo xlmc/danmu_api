@@ -510,8 +510,23 @@ export default class BilibiliSource extends BaseSource {
         return [];
     }
 
+    // 预告集与正片共用集号：B 站用 badge 标注预告；badge 缺失时要求 section_type 为 1 且标题为
+    // 「第N集预告」这类形态，正片标题以「预告」结尾（如「来自杀手的预告」）不会被排除
+    const isPreviewEpisode = ep => {
+      if (ep.badge === '预告') return true;
+      if (ep.section_type !== 1) return false;
+      const title = String(ep.show_title || ep.title || '').trim();
+      return title === '预告' || /^(?:第\s*)?\d+\s*[集话話期]?\s*预告$/.test(title);
+    };
+    const playableEpisodes = rawEpisodes.filter(ep => !isPreviewEpisode(ep));
+    if (playableEpisodes.length > 0 && playableEpisodes.length < rawEpisodes.length) {
+        log("info", `[bilibili] 去掉 ${rawEpisodes.length - playableEpisodes.length} 个预告集`);
+    }
+    // 全部被判定为预告时保留原列表，避免误判导致无集可用
+    const detailEpisodes = playableEpisodes.length > 0 ? playableEpisodes : rawEpisodes;
+
     // 分集 ID 可能随集号递减。正片都有集号时按集号排序，否则保留接口顺序。
-    const mainEpisodes = rawEpisodes.filter(ep => !ep.supplementary).map(ep => {
+    const mainEpisodes = detailEpisodes.filter(ep => !ep.supplementary).map(ep => {
       const title = String(ep.title || ep.index_title || ep.show_title || '').trim();
       const number = /^\d+(?:\.\d+)?$/.test(title) ? Number(title) : extractEpisodeNumberFromTitle(title);
       return { ep, number };
@@ -520,7 +535,7 @@ export default class BilibiliSource extends BaseSource {
       mainEpisodes.sort((a, b) => a.number - b.number);
     }
 
-    const orderedEpisodes = [...mainEpisodes.map(({ ep }) => ep), ...rawEpisodes.filter(ep => ep.supplementary)];
+    const orderedEpisodes = [...mainEpisodes.map(({ ep }) => ep), ...detailEpisodes.filter(ep => ep.supplementary)];
     const episodes = orderedEpisodes.map((ep, index) => {
         const displayTitle = pgcEpisodeTitle(ep, index + 1);
 

@@ -5,7 +5,7 @@ import { httpGet, httpPost } from "../utils/http-util.js";
 import { convertToAsciiSum } from "../utils/codec-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
-import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, normalizeTitleForMatch } from "../utils/common-util.js";
+import { printFirst200Chars, titleMatches, getExplicitSeasonNumber, extractSeasonNumberFromAnimeTitle, normalizeTitleForMatch, withDubVersionLabel, formatDubVersionTitle, DUB_SOURCE_PATTERN } from "../utils/common-util.js";
 import { SegmentListResponse } from '../models/player-model.js';
 import { isSupplementaryCategory } from '../utils/episode-category-util.js';
 
@@ -731,15 +731,14 @@ export default class TencentSource extends BaseSource {
           }
 
           if (links.length > 0) {
-            // 从第一集的各个标题字段中提取版本信息（如 [特别版]），任一字段带标记即可命中
+            // 从第一集的各个标题字段中提取配音版本（如 [国语版]），任一字段带标记即可命中。
+            // 版本词表复用 common-util：只认配音版本，[4K修复版] 这类画质标记不再被当作版本；
+            // 展示形态统一成「（国语版）」，与入池规范化的口径一致。
             const firstEpTitle = [eps[0].playTitle, eps[0].unionTitle, eps[0].title].filter(Boolean).join(' ') || `第1集`;
-            let displayTitle = anime.title;
-
-            // 检查第一集标题是否包含 anime.title 且匹配 xxxx[xxx版] 格式
-            const versionMatch = firstEpTitle.match(/\[.+版\]/);
-            if (versionMatch && firstEpTitle.includes(anime.title)) {
-              displayTitle = `${anime.title}${versionMatch[0]}`;
-            }
+            // 原版/原声是 movie-version 的判定依据，这类条目不改写标题
+            const displayTitle = DUB_SOURCE_PATTERN.test(anime.title)
+              ? anime.title
+              : formatDubVersionTitle(withDubVersionLabel(anime.title, firstEpTitle));
 
             // 将字符串mediaId转换为数字ID (使用哈希函数)
             const numericAnimeId = convertToAsciiSum(anime.mediaId);
