@@ -495,8 +495,9 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
         log('info', `[system] [person-metadata] Wikipedia 当前作品演员 ${wiki.actorNames.length} 个、角色 ${wiki.characterNames.length} 个${wiki.sourceUrl ? `，来源 ${wiki.sourceUrl}，修订 ${wiki.revision}` : '，无对应条目'}`);
       }
       // 为弹幕入口已选中的当前作品补人物信息；不参与作品匹配，也不以 TMDB 身份匹配失败为触发条件。
-      // 缺少演员表或角色表时补查百度；两边名单取并集，不覆盖已有数据。
-      if (resolved.characterNames.length === 0 || resolved.actorNames.length === 0) {
+      // 每次都与百度百科合并名单（各来源只补不覆盖，取去重并集）：多个来源的意义就是拿全名单，
+      // 只在缺项时补查会让「TMDB 有 5 个角色但百度有 20 个」这类情况整批丢掉百度独有的角色。
+      {
         const baiduTitle = context.hasSeason ? searchTitle : sourceTitle;
         const baiduYear = context.hasSeason ? year : sourceYear;
         const baiduResult = await cachedPersonSource(`${cacheKey}:baidu-v2`,

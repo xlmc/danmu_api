@@ -1,3 +1,10 @@
+## 百度人物名单全量合并与代理重定向修复
+
+- 百度百科人物补查改为每次触发（此前仅在 TMDB 角色表或演员表为空时补查）：TMDB 往往只有 5 个中文角色、百度有 20 个，只补空项会把百度独有的角色整批丢掉。各来源（TMDB/Bangumi/Wikipedia/百度）名单仍只补不覆盖，演员表与角色表统一按去重并集合并。
+- 代理 5321 中转对 3xx 响应改写 `Location`：按上游目标地址绝对化后再包成 `http://<当前 host>/proxy?url=...`。此前原样透传相对 Location，fetch 跟随重定向时按 5321 包装 URL 解析成 `http://127.0.0.1:5321/item/...`，中转因缺 `url` 参数回 400，导致配置了正向代理的部署（如 NAS 的 `PROXY_URL` 指向正向代理地址）百度百科请求全部失败。`createProxyServer` 抽到 `danmu_api/utils/proxy-server-util.js` 以便测试。
+- 未改：昵称派生（单字 given 加前后缀，如「图特哈蒙」→「哈哈」）的误伤问题按要求不动。
+- 回归：新增 `danmu_api/proxy-redirect.test.js`（2 项：Location 改写、上游 302 经代理跟随重定向返回 200），更新 `danmu_api/baidu-person.test.js` 矩阵（全部触发、去重并集），`npm test` 457 项全通过。
+
 ## 选择性吸收上游至 `90af597`
 
 - 上次基线 `188fbbb`（已发 `xdanmu-v0.133`），当前 `origin/main` 为 `4715308`，上游前进到 `90af597`。逐项判断后吸收 #591、#590 第 1 项、#589 部分、#585 部分、#581，其余跳过。
