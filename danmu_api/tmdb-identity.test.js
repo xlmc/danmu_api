@@ -797,3 +797,56 @@ test('续季使用全剧首播年份时匹配第三季', async () => {
   const result = await adaptiveFixture(title + ' (2017) - S03E01', () => [first, third], {tmdb});
   assert.equal(result.data.matches?.[0]?.animeId, third.animeId);
 });
+
+test('episode air year confirms a long-running show filename year', async () => {
+  const calls = [];
+  const deps = {
+    search: async (title, type) => { calls.push(['search', title, type]); return { data: { results: [
+      { id: 328567, name: '凡人修仙传', first_air_date: '2026-05-01' },
+      { id: 223911, name: '仙逆', first_air_date: '2023-09-25' },
+    ] } }; },
+    details: async (type, id) => { calls.push(['details', type, id]); return { id,
+      name: id === 223911 ? '仙逆' : '凡人修仙传', first_air_date: id === 223911 ? '2023-09-25' : '2026-05-01',
+      seasons: [{ season_number: 1, air_date: id === 223911 ? '2023-09-25' : '2026-05-01' }] }; },
+    getTmdbMatchEpisode: async (id, season, episode) => { calls.push(['episode', id, season, episode]); return { air_date: '2026-08-02' }; },
+  };
+  const identity = await resolveTmdbMatchIdentity({ title: '仙逆', season: 1, episode: 152, year: 2026 }, deps);
+  assert.equal(identity.key, 'tv:223911');assert.equal(identity.year, 2023);
+  assert.equal(identity.seasonYear, 2023);assert.equal(identity.episodeYear, 2026);
+  assert.deepEqual(calls, [['search', '仙逆', 'tv'], ['details', 'tv', 223911], ['episode', 223911, 1, 152]]);
+  // 文件名年份等于首播年时不额外查询分集。
+  calls.length = 0;
+  const sameYear = await resolveTmdbMatchIdentity({ title: '仙逆', season: 1, episode: 152, year: 2023 }, deps);
+  assert.equal(sameYear.key, 'tv:223911');assert.equal(sameYear.episodeYear, undefined);
+  assert.deepEqual(calls, [['search', '仙逆', 'tv'], ['details', 'tv', 223911]]);
+  // 分集播出年也对不上时，文件名年份仍须被拒绝。
+  calls.length = 0;
+  const mismatched = await resolveTmdbMatchIdentity({ title: '仙逆', season: 1, episode: 152, year: 2025 }, deps);
+  assert.equal(mismatched, null);
+  assert.deepEqual(calls, [['search', '仙逆', 'tv'], ['details', 'tv', 223911], ['episode', 223911, 1, 152]]);
+});
+
+test('annual show episode air year in the file name matches the first-season catalog', async () => {
+  const show = fixtureAnime('仙逆', 2023, 4874577);
+  const tmdb = { results: [{ id: 223911, name: '仙逆', first_air_date: '2023-09-25' }],
+    details: { id: 223911, name: '仙逆', first_air_date: '2023-09-25',
+      seasons: [{ season_number: 1, air_date: '2023-09-25' }] },
+    episode: { id: 1, season_number: 1, episode_number: 2, name: '第2集', air_date: '2026-08-02' } };
+  const result = await adaptiveFixture('仙逆(2026) S01E02', () => [show], { tmdb });
+  assert.equal(result.data.isMatched, true, JSON.stringify(result.data));
+  assert.equal(result.data.matches[0].animeId, 4874577);
+  assert.equal(result.data.tmdb.key, 'tv:223911');
+  assert.equal(result.requests.filter(url => url.includes('/season/1/episode/2')).length, 1);
+  assert.ok(result.comments);
+});
+
+test('failed match without TMDB identity keeps same-name candidates in follow-up search', async () => {
+  const catalog = () => [fixtureAnime('仙逆', 2023, 4874577), fixtureAnime('仙逆', 2025, 718451)];
+  const result = await adaptiveFixture('仙逆(2026) S01E02', catalog, {
+    env: { TMDB_API_KEY: '', PROXY_URL: '' }, fallbackKeyword: '仙逆' });
+  assert.equal(result.data.isMatched, false);
+  assert.deepEqual(result.fallback.network.animes.map(anime => anime.animeId).sort(), [4874577, 718451]);
+  assert.deepEqual(result.fallback.cached.animes.map(anime => anime.animeId).sort(), [4874577, 718451]);
+  assert.deepEqual(result.fallback.otherClient.animes.map(anime => anime.animeId).sort(), [4874577, 718451]);
+  assert.equal(result.fallback.episodes.animes.length, 2);
+});
