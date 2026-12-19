@@ -1,4 +1,4 @@
-import { searchTmdbTitles, getTmdbMatchDetails, getTmdbMatchEpisode } from './tmdb-util.js';
+import { searchTmdbTitles, getTmdbMatchDetails, getTmdbMatchEpisode as lookupTmdbEpisode } from './tmdb-util.js';
 import { extractSeasonNumberFromAnimeTitle, workIdentityConflict, compoundTitleMatches, extractAnimeTitle } from './common-util.js';
 import { filterMappingTargetCandidates } from './auto-match-mapping-util.js';
 import { isVarietyBonusTitle, varietyKey } from './episode-category-util.js';
@@ -7,21 +7,41 @@ export { varietyKey } from './episode-category-util.js';
 const normalize = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s._:：·-]+/g, '');
 const yearOf = value => Number(String(value || '').slice(0, 4)) || null;
 
+async function episodeAirYear(lookup, tmdbId, season, episode, signal) {
+  try {
+    const detail = await lookup(tmdbId, season, episode, { signal });
+    return yearOf(detail?.air_date);
+  } catch {
+    return null;
+  }
+}
+
 // TMDB identifies the work; platform IDs still identify its playable episodes.
 // Never discard the media type: TV and movie IDs occupy different namespaces.
 export async function resolveTmdbMatchIdentity({ title, year = null, season = null, episode = null, tmdbId = null, mediaType = null, signal = null },
-  { search = searchTmdbTitles, details = getTmdbMatchDetails, getTmdbMatchEpisode } = {}) {
+  { search = searchTmdbTitles, details = getTmdbMatchDetails, getTmdbMatchEpisode = lookupTmdbEpisode } = {}) {
   mediaType ||= season != null || episode != null ? 'tv' : 'movie';
+  // 长播剧的文件名年份常写这一集的播出年：只有该集播出日期能证实时才接受。
+  const episodeMayConfirmYear = mediaType === 'tv' && Number.isInteger(season) && season >= 1 &&
+    Number.isInteger(episode) && episode >= 1;
+  const sameName = item => [item.name, item.title, item.original_name, item.original_title].some(name => normalize(name) === normalize(title));
   let selected;
   if (tmdbId) {
     selected = { id: Number(tmdbId) };
   } else {
     const response = await search(title, mediaType, signal ? { page: 1, signal } : { page: 1 });
     const data = typeof response?.data === 'string' ? JSON.parse(response.data) : response?.data;
-    const candidates = (data?.results || []).filter(item => Number.isSafeInteger(item.id) && item.id > 0 &&
-      (!item.media_type || item.media_type === mediaType) &&
-      (!year || (mediaType === 'tv' && season > 1) || yearOf(item.first_air_date || item.release_date) === Number(year)));
-    const exact = candidates.filter(item => [item.name, item.title, item.original_name, item.original_title].some(name => normalize(name) === normalize(title)));
+    const valid = (data?.results || []).filter(item => Number.isSafeInteger(item.id) && item.id > 0 &&
+      (!item.media_type || item.media_type === mediaType));
+    const yearMatches = item => !year || (mediaType === 'tv' && season > 1) ||
+      yearOf(item.first_air_date || item.release_date) === Number(year);
+    let candidates = valid.filter(yearMatches);
+    let exact = candidates.filter(sameName);
+    // 同年搜不到同名作品时放宽年份，稍后用该集播出日期确认，不能拿年份不符的同名作品顶替。
+    if (year && episodeMayConfirmYear && !exact.length && valid.some(sameName)) {
+      candidates = valid;
+      exact = valid.filter(sameName);
+    }
     // An ambiguous result is not evidence for a platform association.
     if (exact.length > 1 || (exact.length === 0 && candidates.length > 1)) return null;
     selected = exact[0] || candidates[0];
@@ -38,10 +58,16 @@ export async function resolveTmdbMatchIdentity({ title, year = null, season = nu
   const identityYear = yearOf(detail.first_air_date || detail.release_date);
   const seasonYear = mediaType === 'tv' && season != null
     ? yearOf(detail.seasons?.find(item => item.season_number === Number(season))?.air_date) : null;
-  if (year && Number(year) !== (mediaType === 'tv' && season > 1 ? seasonYear : identityYear)) return null;
+  let episodeYear = null;
+  if (year && Number(year) !== (mediaType === 'tv' && season > 1 ? seasonYear : identityYear)) {
+    if (!episodeMayConfirmYear) return null;
+    if (await episodeAirYear(getTmdbMatchEpisode, selected.id, season, episode, signal) !== Number(year)) return null;
+    episodeYear = Number(year);
+  }
   return {
     key: `${mediaType}:${selected.id}`, tmdbId: String(selected.id), mediaType,
     title: detail.name || detail.title, aliases, year: identityYear, seasonYear,
+    ...(episodeYear ? { episodeYear } : {}),
     // UGC 适用画像用：动画(genre 16)、原始语言与出品地区。
     isAnimation: [...(detail.genre_ids || []), ...(detail.genres || []).map(genre => genre?.id)].includes(16),
     originalLanguage: String(detail.original_language || '').toLowerCase() || null,
@@ -101,7 +127,7 @@ export function findSavedTmdbIdentity(animes, { title, season = null, episode = 
 }
 
 // TMDB episode metadata identifies content, not a platform catalog position.
-export async function resolveTmdbEpisodeMetadata(identity, season, episode, lookup = getTmdbMatchEpisode, signal = null) {
+export async function resolveTmdbEpisodeMetadata(identity, season, episode, lookup = lookupTmdbEpisode, signal = null) {
   if (identity?.mediaType !== 'tv' || !Number.isInteger(season) || season < 0 || !Number.isInteger(episode) || episode < 1) return null;
   const detail = await lookup(identity.tmdbId, season, episode, { signal });
   if (!detail || detail.season_number !== season || detail.episode_number !== episode || !detail.name) return null;

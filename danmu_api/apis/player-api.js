@@ -465,15 +465,17 @@ export async function searchAnime(url, preferAnimeId = null, preferSource = null
       ![target.title, ...(target.tmdbIdentity?.aliases || [])].some(title => normalizeTitleForMatch(title) === keyword)) return response;
   const data = await response.json();
   if (!data.success || !Array.isArray(data.animes)) return jsonResponse(data, response.status);
+  // 未经 TMDB 确认的失败匹配只按标题/类型排除，文件名年份不足以否决全部候选。
+  const guard = target.tmdbIdentity ? target : { ...target, year: null };
   data.animes = data.animes.filter(anime => {
     if (anime.type === 'B站投稿' && !globals.bilibiliUgcEnabled) return false;
-    const reason = workIdentityConflict(anime, target);
+    const reason = workIdentityConflict(anime, guard);
     if (reason) log('info', `[system] [search-reject] 已确认身份拒绝搜索候选：${anime.animeTitle}，原因=${reason}`);
     return !reason;
   });
   if (globals.bilibiliUgcEnabled) {
     for (const anime of globals.animes) {
-      if (anime.type !== 'B站投稿' || workIdentityConflict(anime, target) ||
+      if (anime.type !== 'B站投稿' || workIdentityConflict(anime, guard) ||
           !anime.aliases.some(title => normalizeTitleForMatch(title) === keyword) ||
           data.animes.some(item => item.animeId === anime.animeId && item.source === anime.source)) continue;
       const { links, ...item } = anime;
@@ -1643,6 +1645,13 @@ function candidateReleaseYear(anime) {
   return Number(String(anime.startDate || '').slice(0, 4)) || extractYear(anime.animeTitle);
 }
 
+// 文件名年份可能是这一集的播出年；TMDB 确认后，平台条目仍按作品/季的首播年匹配。
+function resolveMatchYear(parsedYear, identity, season) {
+  if (!identity) return parsedYear || null;
+  if (parsedYear && Number(parsedYear) !== identity.episodeYear) return parsedYear;
+  return season > 1 ? identity.seasonYear : identity.year;
+}
+
 function confidentCandidates(animes, { title, season, episode, year, mapping, tmdbIdentity, details, mediaType, decision, mappedTitleSeason = false }) {
   const guard = mapping || { targetTitle: title };
   let candidates = tmdbIdentity
@@ -2213,7 +2222,7 @@ async function matchAnimeWithTrace(url, req, clientIp) {
       season: originalSeason, episode: originalEpisode, episodeTitle: fileEpisodeTitle, type: '电视剧' });
     const collectionContext = fileContext?.collectionTitle ? fileContext : null;
     if (collectionContext) logEvent('info', 'match.collection', '[system] [match-trace] 保留合集身份 ' + JSON.stringify(collectionContext), collectionContext);
-    let originalYear = parsed.year || (tmdbIdentity ? (originalSeason > 1 ? tmdbIdentity.seasonYear : tmdbIdentity.year) : null);
+    let originalYear = resolveMatchYear(parsed.year, tmdbIdentity, originalSeason);
     const originalReleaseGroups = parsed.releaseGroups || releaseGroups || [];
 
     const attemptedTitlePaths = new Set();
@@ -2554,7 +2563,7 @@ async function matchAnimeWithTrace(url, req, clientIp) {
       catch (error) { log('warn', '[system] [match] TMDB 辅助识别失败: ' + error.message); }
       if (tmdbIdentity) {
         log('info', '[system] [match] 已确认 TMDB 身份: ' + tmdbIdentity.key);
-        originalYear = parsed.year || (originalSeason > 1 ? tmdbIdentity.seasonYear : tmdbIdentity.year);
+        originalYear = resolveMatchYear(parsed.year, tmdbIdentity, originalSeason);
         const options = { identityKey: tmdbIdentity.key, season: originalSeason, episode: originalEpisode,
           releaseGroups: originalReleaseGroups, preferredPlatform };
         for (const rules of [globals.autoMatchMappingTable, getCachedRemoteAutoMatchMappingRules()]) {
