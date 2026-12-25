@@ -72,7 +72,7 @@ export async function readCachedPersonSources(prefix) {
 }
 
 /** Cache providers independently. Valid stale data returns immediately while one refresh runs. */
-export async function cachedPersonSource(key, loader, usable, complete = () => true) {
+export async function cachedPersonSource(key, loader, usable, complete = () => true, { force = false } = {}) {
   await initialize();
   let entry = entries.get(key);
   if (entry && entry.value != null && !usable(entry.value)) {
@@ -82,7 +82,7 @@ export async function cachedPersonSource(key, loader, usable, complete = () => t
   const good = entry && usable(entry.value);
   const now = Date.now();
   const copy = value => value == null ? value : structuredClone(value);
-  if (entry && now < Math.max(entry.expiresAt, entry.retryAt)) {
+  if (entry && now < Math.max(entry.expiresAt, entry.retryAt) && !force) {
     if (good) return { value: copy(entry.value), stale: Boolean(entry.partial) || now >= entry.expiresAt };
     return { value: null, stale: true };
   }
@@ -118,7 +118,7 @@ export async function cachedPersonSource(key, loader, usable, complete = () => t
     pending.set(key, task);
     task.finally(() => pending.delete(key)).catch(() => {});
   }
-  if (good) return { value: copy(entry.value), stale: true };
+  if (good && !force) return { value: copy(entry.value), stale: true };
   const result = await task;
   return { ...result, value: copy(result.value) };
 }

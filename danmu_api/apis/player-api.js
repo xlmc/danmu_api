@@ -2814,10 +2814,12 @@ function mergeEpisodeSearchResults(...responses) {
 }
 
 // 人物屏蔽开启时，按分集结果里的作品标题预取演员/角色名单（失败不影响分集响应）。
-function prewarmPersonMetadata(titles) {
+// 已识别的 TMDB 身份一并传入，让预取与后续弹幕请求按同一身份取卡司并共享缓存。
+function prewarmPersonMetadata(titles, tmdbIdentity = null) {
   if (!globals.blockDomesticCelebrities) return;
+  const options = { tmdbIdentity, aliases: tmdbIdentity?.aliases || [] };
   for (const title of new Set(titles.filter(Boolean)).values()) {
-    getDomesticPersonMetadataForTitle(title).catch(() => {});
+    getDomesticPersonMetadataForTitle(title, options).catch(() => {});
   }
 }
 
@@ -2945,6 +2947,7 @@ export async function searchEpisodes(url, clientIp = null, options = {}) {
   const candidateYear = item => Number(String(item?.startDate || '').slice(0, 4)) || extractYear(item?.animeTitle || item?.title || '');
   const candidateYears = results.map(({ animeItem }) => candidateYear(animeItem)).filter(Boolean);
   const hasYearSpread = candidateYears.length > 1 && Math.max(...candidateYears) - Math.min(...candidateYears) > 1;
+  let resolvedIdentity = identity;
   if (results.length > 1 && hasYearSpread) {
     let disambiguation = identity;
     const expectedYear = requestedYear || titleYear || null;
@@ -2977,10 +2980,11 @@ export async function searchEpisodes(url, clientIp = null, options = {}) {
       });
       if (kept.length) results = kept;
     }
+    if (disambiguation) resolvedIdentity = disambiguation;
   }
   log('info', `[system] [episodes] 找到 ${results.length} 个含目标集的候选`);
   // 播放器拿到分集后会立刻请求弹幕；先把人物名单备好，避免首集过滤时还在等百度补充。
-  prewarmPersonMetadata(results.map(({ animeItem }) => animeItem.animeTitle));
+  prewarmPersonMetadata(results.map(({ animeItem }) => animeItem.animeTitle), resolvedIdentity);
   const animes = results.map(({ animeItem, episodes }) => Episodes.fromJson({
     animeId: animeItem.animeId, animeTitle: animeItem.animeTitle,
     type: animeItem.type, typeDescription: animeItem.typeDescription,

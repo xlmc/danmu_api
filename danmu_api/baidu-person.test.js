@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Globals } from './configs/globals.js';
 import { extractBaiduPersonMetadata, getBaiduPersonMetadata } from './utils/baidu-person-util.js';
-import { getDomesticPersonMetadataForTitle, getBangumiSeriesCharacterNames, personSeasonContext } from './utils/tmdb-util.js';
+import { getDomesticPersonMetadataForTitle, getBangumiSeriesCharacterNames, personLookupVariants, personSeasonContext, selectTmdbActorCandidate } from './utils/tmdb-util.js';
 import { cachedPersonSource, personCacheIdentity, readCachedPersonSources } from './utils/person-source-cache.js';
 import { getComment, getCommentByUrl, getSegmentComment } from './apis/player-api.js';
 import { setCommentCache } from './utils/cache-util.js';
@@ -493,4 +493,106 @@ test('人物查询识别第N部后缀并从 TMDB/百科获取名单过滤弹幕'
     globalThis.fetch = original;
     Globals.init({});
   }
+});
+
+test('人物表查找按标题变体与多信号打分，软年份与别名可接受、同名歧义拒绝', () => {
+  const tv = (name, first_air_date = '2026-01-01', extra = {}) => ({ id: 1, media_type: 'tv', name, original_name: name, first_air_date, genre_ids: [], ...extra });
+  const variants = personLookupVariants('滄元圖 第一部(2023)', ['Cang Yuan Tu']);
+  assert.ok(variants.includes('沧元图 第一部'), '繁体标题应转成简体变体');
+  assert.ok(variants.includes('沧元图'), '带部/季后缀时应包含基础标题变体');
+  assert.ok(variants.includes('Cang Yuan Tu'), '别名应进入查询变体');
+  assert.equal(selectTmdbActorCandidate([tv('沧元图', '2023-06-22')], '滄元圖(2023)')?.name, '沧元图');
+  // 别名/变体搜到的首位候选允许正式名不同，但要有年份
+  const alias = selectTmdbActorCandidate([tv('Cang Yuan Tu', '2023-06-22', { origin_country: ['CN'] })], '沧元图(2023)', { query: 'The Demon Hunter' });
+  assert.equal(alias?.name, 'Cang Yuan Tu');
+  assert.equal(selectTmdbActorCandidate([tv('Cang Yuan Tu', '')], '沧元图(2023)', { query: 'The Demon Hunter' }), null, '别名候选缺年份不采信');
+  // 年份差 1 可接受，差 2 以上拒绝
+  assert.equal(selectTmdbActorCandidate([tv('沧元图', '2022-01-01')], '沧元图(2023)')?.name, '沧元图');
+  assert.equal(selectTmdbActorCandidate([tv('沧元图', '2021-01-01')], '沧元图(2023)'), null);
+  // 同名同年的多个候选判为歧义，不猜
+  assert.equal(selectTmdbActorCandidate([tv('沧元图', '2023-01-01'), tv('沧元图', '2023-01-01')], '沧元图(2023)'), null);
+  // 季/部后缀允许基础名候选
+  assert.equal(selectTmdbActorCandidate([tv('沧元图', '2024-01-01')], '沧元图 第二季(2024)')?.name, '沧元图');
+  // 无关候选（非首位）不选
+  assert.equal(selectTmdbActorCandidate([tv('完全无关', '2020-01-01'), tv('另一个无关', '2023-01-01')], '沧元图(2023)', { query: 'The Demon Hunter' }), null, '年份不符的无关候选不采信');
+});
+
+test('已确认 TMDB 身份直接按 ID 取卡司，跳过标题搜索并回写身份缓存', async () => {
+  Globals.init({ BLOCK_DOMESTIC_CELEBRITIES: 'true', USE_BANGUMI_DATA: 'false', LOG_LEVEL: 'error' });
+  const original = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async input => {
+    const raw = String(input?.url || input);
+    requested.push(raw);
+    const path = decodeURIComponent(new URL(raw).pathname);
+    if (path.includes('/search/')) throw new Error('已确认身份不应再按标题搜索: ' + path);
+    if (path.endsWith('/tv/8801/aggregate_credits')) {
+      return Response.json({ cast: [{ id: 880101, name: '胡歌', roles: [{ character: '李逍遥' }] }] });
+    }
+    if (path.endsWith('/person/880101')) return Response.json({ id: 880101, name: '胡歌', also_known_as: [] });
+    return new Response('not found', { status: 404 });
+  };
+  try {
+    const title = '仙剑身份贯通回归(2005)';
+    const identity = { key: 'tv:8801', tmdbId: '8801', mediaType: 'tv', title: '仙剑奇侠传', aliases: ['Chinese Paladin'], year: 2005, isAnimation: false, originCountry: ['CN'], originalLanguage: 'zh' };
+    const metadata = await getDomesticPersonMetadataForTitle(title, { tmdbIdentity: identity, aliases: identity.aliases, budgetMs: 4000 });
+    assert.ok(metadata.actorNames.includes('胡歌'));
+    assert.ok(metadata.characterNames.includes('李逍遥'));
+    assert.ok(requested.some(url => url.includes('/tv/8801/aggregate_credits')), '应直接用身份里的 TMDB ID 取卡司');
+    // 百科查询使用身份里的正式名，而不是带来源后缀的标题
+    assert.ok(requested.some(url => decodeURIComponent(url).includes('/item/仙剑奇侠传')), '百科应优先查身份正式名');
+    const key = await personCacheIdentity(['仙剑身份贯通回归', '2005', '', '', false]);
+    const stored = (await readCachedPersonSources(`${key}:`)).get('identity')?.value;
+    assert.equal(stored?.id, 8801, '显式身份应回写身份缓存');
+    // 后续无身份请求复用回写缓存，不再按标题搜索
+    const again = await getDomesticPersonMetadataForTitle(title, { budgetMs: 4000 });
+    assert.ok(again.actorNames.includes('胡歌'));
+    assert.equal(requested.filter(url => url.includes('/search/')).length, 0, '任何一次都不应发起标题搜索');
+  } finally {
+    globalThis.fetch = original;
+    Globals.init({});
+  }
+});
+
+test('TMDB 候选名查不到百科时，依次尝试基础名与季/部标题', async () => {
+  Globals.init({ BLOCK_DOMESTIC_CELEBRITIES: 'true', USE_BANGUMI_DATA: 'false', LOG_LEVEL: 'error' });
+  const original = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async input => {
+    const raw = String(input?.url || input);
+    requested.push(raw);
+    const path = decodeURIComponent(new URL(raw).pathname);
+    if (path.includes('/search/')) throw new Error('已确认身份不应再按标题搜索: ' + path);
+    if (path.endsWith('/tv/8811/aggregate_credits')) {
+      return Response.json({ cast: [{ id: 881101, name: '演员甲', roles: [{ character: '角色甲' }] }] });
+    }
+    if (path.endsWith('/person/881101')) return Response.json({ id: 881101, name: '演员甲', also_known_as: [] });
+    if (path === '/item/多标题百科回归 第一部') {
+      return new Response(html('多标题百科回归 第一部', castRow('方逸伦', '宁长樾')), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  try {
+    const title = '多标题百科回归 第一部(2026)';
+    const identity = { key: 'tv:8811', tmdbId: '8811', mediaType: 'tv', title: '多标题百科回归', aliases: ['别名回归'], year: 2026, isAnimation: false, originCountry: ['CN'], originalLanguage: 'zh' };
+    const metadata = await getDomesticPersonMetadataForTitle(title, { tmdbIdentity: identity, aliases: identity.aliases, budgetMs: 4000 });
+    assert.ok(metadata.actorNames.includes('演员甲'));
+    assert.ok(metadata.actorNames.includes('方逸伦'), '候选名 404 后应继续用季/部标题查到百科名单');
+    assert.ok(metadata.characterNames.includes('宁长樾'));
+    const baiduPaths = requested.map(url => decodeURIComponent(new URL(url).pathname)).filter(path => path.startsWith('/item/'));
+    assert.equal(baiduPaths[0], '/item/多标题百科回归', '先试 TMDB 候选正式名');
+    assert.ok(baiduPaths.includes('/item/多标题百科回归 第一部'), '再试搜索标题/季部标题');
+  } finally {
+    globalThis.fetch = original;
+    Globals.init({});
+  }
+});
+
+test('TMDB 已确认国产时百度地区缺失不再否决，明确海外地区仍拒绝', () => {
+  const context = { title: '长生契', year: '2026', mediaType: 'tv' };
+  const missing = html('长生契', castRow('方逸伦', '宁长樾'), { region: '' });
+  assert.throws(() => extractBaiduPersonMetadata(missing, context), /未确认国产/);
+  assert.deepEqual(extractBaiduPersonMetadata(missing, { ...context, trustTmdbRegion: true }).actorNames, ['方逸伦']);
+  assert.throws(() => extractBaiduPersonMetadata(html('长生契', castRow('方逸伦', '宁长樾'), { region: '日本' }),
+    { ...context, trustTmdbRegion: true }), /未确认国产/);
 });

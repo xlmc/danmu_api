@@ -50,6 +50,16 @@ async function resolveFilterTitle(videoUrl, hint = '') {
   }
   return String(hint || '');
 }
+// 已匹配作品带着 TMDB 身份与别名，人物表查询优先按身份取卡司，避免标题差异导致匹配失败。
+const filterIdentity = anime => ({ tmdbIdentity: anime?.tmdbIdentity || null, aliases: anime?.aliases || [] });
+function resolveFilterAnime(videoUrl, animeTitle) {
+  if (!animeTitle) return null;
+  const target = normalizedFilterUrl(videoUrl);
+  const matches = globals.animes.filter(anime => anime.animeTitle === animeTitle
+    && anime.links?.some(link => link.url === videoUrl || String(link.url).split(MERGE_DELIMITER)
+      .some(part => normalizedFilterUrl(part) === target)));
+  return matches.length === 1 ? matches[0] : null;
+}
 const segmentFilterContexts = new Map();
 function attachFilterContext(value, animeTitle, sourceUrl) {
   if (!value || typeof value !== 'object') return value;
@@ -67,8 +77,8 @@ function attachFilterContext(value, animeTitle, sourceUrl) {
 }
 
 const renderedComments = new WeakMap();
-async function applyDomesticCelebrityFilter(danmus, animeTitle, pendingMetadata = null) {
-  const filtered = await filterDomesticComments(danmus, animeTitle, pendingMetadata);
+async function applyDomesticCelebrityFilter(danmus, animeTitle, pendingMetadata = null, anime = null) {
+  const filtered = await filterDomesticComments(danmus, animeTitle, pendingMetadata, anime);
   return renderFilteredComments(danmus, filtered);
 }
 
@@ -82,15 +92,15 @@ function renderFilteredComments(danmus, filtered) {
   return output;
 }
 
-async function filterDomesticComments(danmus, animeTitle, pendingMetadata = null) {
+async function filterDomesticComments(danmus, animeTitle, pendingMetadata = null, anime = null) {
   danmus = filterDanmusByBlockedWords(danmus);
   const blockCelebrities = await shouldBlockDomesticCelebrities(animeTitle);
   if (!blockCelebrities || !Array.isArray(danmus) || danmus.length === 0) return danmus;
   let metadata = { actorNames: [], characterNames: [], names: [], status: 'unavailable' };
   if (blockCelebrities && animeTitle) {
-    metadata = await (pendingMetadata || getDomesticPersonMetadataForTitle(animeTitle, PERSON_FILTER_METADATA_OPTIONS));
+    metadata = await (pendingMetadata || getDomesticPersonMetadataForTitle(animeTitle, { ...PERSON_FILTER_METADATA_OPTIONS, ...filterIdentity(anime) }));
     // 下载/补充弹幕期间名单可能已更新；这里只读最新快照，不再次等待网络。
-    metadata = mergePersonMetadata(metadata, await getDomesticPersonMetadataForTitle(animeTitle, { cachedOnly: true }));
+    metadata = mergePersonMetadata(metadata, await getDomesticPersonMetadataForTitle(animeTitle, { cachedOnly: true, ...filterIdentity(anime) }));
   }
 
   const blockedNames = blockCelebrities ? metadata.names : [];
@@ -404,12 +414,12 @@ export async function supplementUgcForEpisode(commentId, url, comments, segmentF
 }
 
 
-async function supplementAndFilterForEpisode(commentId, url, comments, animeTitle, pendingMetadata) {
+async function supplementAndFilterForEpisode(commentId, url, comments, animeTitle, pendingMetadata, anime = null) {
   const context = buildUgcContext(resolveEpisodeContextById(commentId));
   const logger = createUgcLogger(context || { title: animeTitle });
   const started = performance.now();
   const supplemented = await supplementUgcForEpisode(commentId, url, comments, false, logger);
-  const filtered = await filterDomesticComments(supplemented, animeTitle, pendingMetadata);
+  const filtered = await filterDomesticComments(supplemented, animeTitle, pendingMetadata, anime);
   const originalKeys = new Set(comments.map(c => c.p + '\u0000' + c.m));
   const addedCount = filtered.filter(c => !originalKeys.has(c.p + '\u0000' + c.m)).length;
   const rendered = renderFilteredComments(supplemented, filtered);
@@ -459,11 +469,13 @@ async function getCommentResponse(path, queryFormat, segmentFlag, clientIp, incl
   }
   log("info", `[system] [LogVar-API] Fetched comment ID: ${commentId}`);
 
-  if (segmentFlag) createUgcLogger(buildUgcContext(resolveEpisodeContextById(commentId)) || { title: animeTitle })('skip', '分段请求跳过UGC补充', { commentId, reason: 'segment-request' });
+  const episodeContext = resolveEpisodeContextById(commentId);
+  const filterAnime = episodeContext?.anime || null;
+  if (segmentFlag) createUgcLogger(buildUgcContext(episodeContext) || { title: animeTitle })('skip', '分段请求跳过UGC补充', { commentId, reason: 'segment-request' });
 
   // 提前加载人物资料；过滤时等它跑完首轮来源，预算见 PERSON_FILTER_METADATA_OPTIONS。
   const pendingMetadata = !segmentFlag && animeTitle && await shouldBlockDomesticCelebrities(animeTitle)
-    ? getDomesticPersonMetadataForTitle(animeTitle, PERSON_FILTER_METADATA_OPTIONS) : null;
+    ? getDomesticPersonMetadataForTitle(animeTitle, { ...PERSON_FILTER_METADATA_OPTIONS, ...filterIdentity(filterAnime) }) : null;
 
   // Duration must use the same per-source rules on cold and cached requests.
   const [, offsetSource, offsetEpisodeTitle] = shouldAttachDuration ? findAnimeIdByCommentId(commentId) : [];
@@ -478,7 +490,7 @@ async function getCommentResponse(path, queryFormat, segmentFlag, clientIp, incl
   if (cachedComments !== null) {
     logEvent('info', 'comment.base', '[system] [comment-timing] 已有弹幕命中缓存，接下来判断是否补充UGC',
       { commentId, cacheHit: true, count: cachedComments.length, durationMs: 0 });
-    const filteredCachedComments = await supplementAndFilterForEpisode(commentId, url, cachedComments, animeTitle, pendingMetadata);
+    const filteredCachedComments = await supplementAndFilterForEpisode(commentId, url, cachedComments, animeTitle, pendingMetadata, filterAnime);
     const responseData = buildDanmuResponse(
       { count: filteredCachedComments.length, comments: filteredCachedComments },
       shouldAttachDuration ? await resolveMergedDuration(url, durationContext, durationCache) : null
@@ -544,7 +556,7 @@ async function getCommentResponse(path, queryFormat, segmentFlag, clientIp, incl
         setCommentCache(cacheKey, danmus);
     }
     // 缓存原始结果，确保关闭演员屏蔽开关后不会继续返回已过滤的旧缓存。
-    danmus = await supplementAndFilterForEpisode(commentId, url, danmus, animeTitle, pendingMetadata);
+    danmus = await supplementAndFilterForEpisode(commentId, url, danmus, animeTitle, pendingMetadata, filterAnime);
   }
 
   const responseData = buildDanmuResponse(
@@ -574,8 +586,9 @@ async function getCommentByUrlResponse(videoUrl, queryFormat, segmentFlag, inclu
     videoUrl = videoUrl.trim();
     if (!sourceForUrl(stripLinkOffset(videoUrl).cleanUrl)) return jsonResponse({success:false,errorCode:400,errorMessage:'不支持的弹幕来源',count:0,comments:[]},400);
     const animeTitle = await resolveFilterTitle(videoUrl, animeTitleHint);
+    const filterAnime = resolveFilterAnime(videoUrl, animeTitle);
     const pendingMetadata = !segmentFlag && animeTitle && await shouldBlockDomesticCelebrities(animeTitle)
-      ? getDomesticPersonMetadataForTitle(animeTitle) : null;
+      ? getDomesticPersonMetadataForTitle(animeTitle, filterIdentity(filterAnime)) : null;
 
 
     // 验证URL格式
@@ -596,7 +609,7 @@ async function getCommentByUrlResponse(videoUrl, queryFormat, segmentFlag, inclu
     const cacheKey = resolveCommentCacheKey(url);
     const cachedComments = segmentFlag ? null : getCommentCache(cacheKey);
     if (cachedComments !== null) {
-      const filteredCachedComments = await applyDomesticCelebrityFilter(cachedComments, animeTitle, pendingMetadata);
+      const filteredCachedComments = await applyDomesticCelebrityFilter(cachedComments, animeTitle, pendingMetadata, filterAnime);
       const responseData = buildDanmuResponse({
         errorCode: 0,
         success: true,
@@ -643,7 +656,7 @@ async function getCommentByUrlResponse(videoUrl, queryFormat, segmentFlag, inclu
     if (danmus.length > 0) {
       setCommentCache(cacheKey, danmus);
     }
-    danmus = await applyDomesticCelebrityFilter(danmus, animeTitle, pendingMetadata);
+    danmus = await applyDomesticCelebrityFilter(danmus, animeTitle, pendingMetadata, filterAnime);
 
     const responseData = buildDanmuResponse({
       errorCode: 0,
@@ -688,8 +701,9 @@ async function getSegmentCommentResponse(segment, queryFormat) {
     const context = segmentFilterContexts.get(`${platform}:${url}`);
     const workUrl = segment.sourceUrl || context?.sourceUrl || url;
     const animeTitle = await resolveFilterTitle(workUrl, segment.animeTitle || context?.animeTitle);
+    const filterAnime = resolveFilterAnime(workUrl, animeTitle);
     const pendingMetadata = animeTitle && await shouldBlockDomesticCelebrities(animeTitle)
-      ? getDomesticPersonMetadataForTitle(animeTitle) : null;
+      ? getDomesticPersonMetadataForTitle(animeTitle, filterIdentity(filterAnime)) : null;
 
     log("info", `[system] [segmentcomment] Processing segment comment request for URL: ${url}`);
 
@@ -697,7 +711,7 @@ async function getSegmentCommentResponse(segment, queryFormat) {
     const cacheKey = resolveSegmentCacheKey(segment);
     const cachedComments = getCommentCache(cacheKey);
     if (cachedComments !== null) {
-      const filteredCachedComments = await applyDomesticCelebrityFilter(cachedComments, animeTitle, pendingMetadata);
+      const filteredCachedComments = await applyDomesticCelebrityFilter(cachedComments, animeTitle, pendingMetadata, filterAnime);
       const responseData = {
         errorCode: 0,
         success: true,
@@ -720,7 +734,7 @@ async function getSegmentCommentResponse(segment, queryFormat) {
     if (danmus.length > 0) {
       setCommentCache(cacheKey, danmus);
     }
-    danmus = await applyDomesticCelebrityFilter(danmus, animeTitle, pendingMetadata);
+    danmus = await applyDomesticCelebrityFilter(danmus, animeTitle, pendingMetadata, filterAnime);
 
     const responseData = {
       errorCode: 0,

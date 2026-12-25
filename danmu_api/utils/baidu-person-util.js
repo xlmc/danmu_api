@@ -51,7 +51,7 @@ function isWorkDescription(description, mediaType) {
 }
 
 /** Accept only this work's cast list; ignore synopsis, crew and actor biographies. */
-export function extractBaiduPersonMetadata(html, { title, year = '', mediaType = '', sourceUrl = '' }) {
+export function extractBaiduPersonMetadata(html, { title, year = '', mediaType = '', sourceUrl = '', trustTmdbRegion = false }) {
   const { root, heading } = page(html);
   const info = basicInfo(root);
   const match = /^(.*?)（(.*?)）_百度百科$/.exec(heading) || /^(.*?)\((.*?)\)_百度百科$/.exec(heading);
@@ -77,7 +77,8 @@ export function extractBaiduPersonMetadata(html, { title, year = '', mediaType =
   const region = normalized(info.get(normalized('制片地区')) || info.get(normalized('出品地区'))
     || info.get(normalized('制作国家地区')) || info.get(normalized('国家地区')) || info.get(normalized('制作地区'))
     || info.get(normalized('地区')) || info.get(normalized('拍摄地点')) || info.get(normalized('地点')) || '');
-  if (!DOMESTIC_REGION.test(region)) {
+  // TMDB 已确认国产时，百度条目缺地区字段不再一票否决；明确写了海外地区仍拒绝。
+  if (!DOMESTIC_REGION.test(region) && !(trustTmdbRegion && !region)) {
     throw new Error(`百度百科未确认国产或港台作品（地区：${region || '未标注'}）`);
   }
   const actorNames = new Set(), characterNames = new Set();
@@ -156,7 +157,7 @@ export function extractBaiduActorAliases(html, actorName) {
   return [...names];
 }
 
-export async function getBaiduPersonMetadata(title, year = '', mediaType = '') {
+export async function getBaiduPersonMetadata(title, year = '', mediaType = '', { trustTmdbRegion = false } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   const read = async url => {
@@ -182,7 +183,7 @@ export async function getBaiduPersonMetadata(title, year = '', mediaType = '') {
       html = await read(url);
       root = page(html).root;
     }
-    const result = extractBaiduPersonMetadata(html, { title, year, mediaType, sourceUrl: url });
+    const result = extractBaiduPersonMetadata(html, { title, year, mediaType, sourceUrl: url, trustTmdbRegion });
     const actors = new Map();
     for (const link of descendants(root, 'a')) {
       const name = text(link).trim();

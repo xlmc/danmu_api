@@ -2,7 +2,7 @@ import { convertChineseNumber } from './common-util.js';
 import { globals } from '../configs/globals.js';
 import { log } from './log-util.js'
 import { httpGet } from "./http-util.js";
-import { isNonChinese } from "./zh-util.js";
+import { isNonChinese, simplized } from "./zh-util.js";
 import { searchBangumiData } from './bangumi-data-util.js';
 import { getWikipediaPersonMetadata } from './wikipedia-person-util.js';
 import { getBaiduPersonMetadata } from './baidu-person-util.js';
@@ -110,36 +110,77 @@ async function resolveSeasonPersonCandidate(title) {
 }
 
 function normalizePersonLookupTitle(value) {
-  return String(value || '')
-    .normalize('NFKC')
+  return simplized(String(value || '').normalize('NFKC'))
     .toLocaleLowerCase()
     .replace(/[\s\p{P}\p{S}]/gu, '');
 }
 
-export function selectTmdbActorCandidate(results, title) {
-  const query = normalizePersonLookupTitle(personLookupTitle(title));
-  const requestedYear = String(title || '').normalize('NFKC').match(/\(((?:19|20)\d{2})\)/)?.[1] || '';
+/** 查询变体：完整标题、去季/部后缀的基础标题、冒号前主标题、繁体转简体与别名。 */
+export function personLookupVariants(title, aliases = []) {
+  const variants = [];
+  const seen = new Set();
+  const add = value => {
+    const text = simplized(personLookupTitle(value));
+    const key = normalizePersonLookupTitle(text);
+    if (!text || !key || seen.has(key)) return;
+    seen.add(key);
+    variants.push(text);
+  };
+  for (const seed of [title, ...(Array.isArray(aliases) ? aliases : [])]) {
+    add(seed);
+    add(personSeasonContext(seed).baseTitle);
+    add(String(seed || '').normalize('NFKC').split(/\s*[:：]\s*/)[0]);
+  }
+  return variants.slice(0, 5);
+}
+
+/** 标题匹配得分：精确 100、带季/部后缀时基础名 95、包含 60、别名首条 85。 */
+const PERSON_ALIAS_SEARCH_SCORE = 85;
+
+export function selectTmdbActorCandidate(results, title, { query = '' } = {}) {
+  const context = personSeasonContext(title);
+  const fullKey = normalizePersonLookupTitle(context.fullTitle);
+  const baseKey = normalizePersonLookupTitle(context.baseTitle);
+  const queryKey = normalizePersonLookupTitle(query ? personLookupTitle(query) : context.fullTitle);
+  const requestedYear = context.year;
+  const derivedQuery = queryKey !== fullKey && queryKey !== baseKey;
 
   const candidates = (Array.isArray(results) ? results : [])
-    .filter(item => item && (item.media_type === 'tv' || (!personSeasonContext(title).hasSeason && item.media_type === 'movie')))
+    .filter(item => item && (item.media_type === 'tv' || (!context.hasSeason && item.media_type === 'movie')))
     .map((item, index) => {
       const titles = [item.name, item.title, item.original_name, item.original_title]
         .map(normalizePersonLookupTitle)
         .filter(Boolean);
-      let score = Math.max(...titles.map(candidate => {
-        if (!query || !candidate) return 0;
-        if (candidate === query) return 100;
+      let titleScore = Math.max(0, ...titles.map(candidate => {
+        if (!queryKey || !candidate) return 0;
+        if (candidate === queryKey) return 100;
+        if (context.hasSeason && candidate === baseKey) return 95;
+        if (queryKey.length >= 2 && (candidate.includes(queryKey) || queryKey.includes(candidate))) return 60;
         return 0;
-      }), 0);
+      }));
+      // 用别名或简化标题搜到时，TMDB 返回的正式名可能不同，只信任搜索首条。
       const resultYear = String(item.first_air_date || item.release_date || '').slice(0, 4);
-      if (requestedYear && resultYear !== requestedYear) score = 0;
+      // 别名/变体搜到的首位候选允许正式名不同，但必须带年份，避免把无关条目当成目标作品。
+      if (titleScore === 0 && derivedQuery && index === 0 && resultYear) titleScore = PERSON_ALIAS_SEARCH_SCORE;
+      let score = titleScore;
+      if (requestedYear && titleScore > 0) {
+        if (!resultYear) score -= 5;
+        else {
+          const gap = Math.abs(Number(resultYear) - Number(requestedYear));
+          score += gap === 0 ? 15 : gap === 1 ? -10 : -40;
+        }
+      }
+      if (titleScore > 0 && isDomesticTmdbProduction(item)) score += 5;
       score += Math.max(0, 10 - index) / 100;
-      return { item, score };
+      return { item, score, titleScore };
     })
-    .filter(candidate => candidate.score >= 100)
+    .filter(candidate => candidate.titleScore >= 60 && candidate.score >= 70)
     .sort((a, b) => b.score - a.score);
-  // 无年份时不能仅凭搜索排名选择不同年份的同名作品。
-  return candidates.length === 1 ? candidates[0].item : null;
+  if (!candidates.length) return null;
+  const [best, second] = candidates;
+  // 领先不足 10 分视为同名歧义，不猜测。
+  if (second && best.score - second.score < 10) return null;
+  return best.item;
 }
 
 export function isDomesticTmdbProduction(candidate) {
@@ -323,16 +364,17 @@ export function mergePersonMetadata(...values) {
     workTitles: [...new Set(values.flatMap(value => value?.workTitles || []))] };
 }
 
-async function readCachedPersonMetadata(cacheKey, searchTitle) {
+async function readCachedPersonMetadata(cacheKey, searchTitle, identityOverride = null) {
   const sources = await readCachedPersonSources(`${cacheKey}:`);
-  const identity = sources.get('identity')?.value;
+  const identity = identityOverride || sources.get('identity')?.value;
   const credits = identity ? sources.get(`${identity.media_type}/${identity.id}:credits-v2`) : null;
   const providers = [credits, sources.get('wiki'), sources.get('baidu-v2'), sources.get('bangumi')].filter(Boolean);
   const metadata = mergePersonMetadata(credits?.value, sources.get('wiki')?.value, sources.get('baidu-v2')?.value,
     { characterNames: sources.get('bangumi')?.value.names || [], workTitles: [searchTitle] });
   const animation = identity?.genre_ids?.includes(16) || identity?.genres?.some(genre => genre.id === 16);
+  const identityStale = identityOverride ? false : Boolean(sources.get('identity')?.stale);
   if (identity && credits && sources.has('wiki') && (!animation || sources.has('bangumi'))
-      && !sources.get('identity').stale && providers.every(source => !source.stale)
+      && !identityStale && providers.every(source => !source.stale)
       && metadata.actorNames.length && metadata.characterNames.length) metadata.status = 'ready';
   return metadata;
 }
@@ -356,7 +398,48 @@ async function waitForPersonMetadata(state, title, budgetMs, awaitNames = false)
   } finally { clearTimeout(timer); }
 }
 
-export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500, cachedOnly = false, awaitNames = false } = {}) {
+const CHINESE_SEASON_DIGITS = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+
+function personSeasonTitles(context) {
+  if (!context.hasSeason || !context.season) return [];
+  const zhSeason = (context.season > 0 && context.season <= 10) ? CHINESE_SEASON_DIGITS[context.season] : String(context.season);
+  return [`${context.baseTitle}第${zhSeason}季`, `${context.baseTitle}第${zhSeason}部`, `${context.baseTitle}_(第${zhSeason}季)`];
+}
+
+function uniqueLookupTitles(values, limit = 10) {
+  const titles = [];
+  const seen = new Set();
+  for (const value of values) {
+    const text = String(value || '').normalize('NFKC').trim();
+    const key = normalizePersonLookupTitle(text);
+    if (!text || !key || seen.has(key)) continue;
+    seen.add(key);
+    titles.push(text);
+    if (titles.length >= limit) break;
+  }
+  return titles;
+}
+
+// 匹配流程已确认 TMDB 身份时直接按 ID 拉卡司，不再按标题重搜；没有身份时才走变体搜索与打分。
+function explicitPersonCandidate(title, tmdbIdentity) {
+  const id = Number(tmdbIdentity?.tmdbId);
+  const mediaType = tmdbIdentity?.mediaType;
+  if (!Number.isSafeInteger(id) || id <= 0 || !['tv', 'movie'].includes(mediaType)) return null;
+  const name = tmdbIdentity.title || title;
+  return {
+    id,
+    media_type: mediaType,
+    name,
+    original_name: name,
+    first_air_date: tmdbIdentity.year ? `${tmdbIdentity.year}-01-01` : '',
+    release_date: tmdbIdentity.year ? `${tmdbIdentity.year}-01-01` : '',
+    genre_ids: tmdbIdentity.isAnimation ? [16] : [],
+    origin_country: Array.isArray(tmdbIdentity.originCountry) ? tmdbIdentity.originCountry : [],
+    original_language: tmdbIdentity.originalLanguage || ''
+  };
+}
+
+export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500, cachedOnly = false, awaitNames = false, tmdbIdentity = null, aliases = [] } = {}) {
   if (!String(title || '').trim()) return emptyPersonMetadata();
 
   const context = personSeasonContext(title);
@@ -365,10 +448,12 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
   const cacheKey = await personCacheIdentity([normalizePersonLookupTitle(searchTitle), year,
     globals.tmdbApiKey || '', globals.proxyUrl || '', Boolean(globals.useBangumiData), ...(context.hasSeason ? ['season-identity-v2'] : [])]);
   if (!searchTitle) return emptyPersonMetadata();
+  const explicitCandidate = explicitPersonCandidate(searchTitle, tmdbIdentity);
+  const lookupAliases = [...(Array.isArray(tmdbIdentity?.aliases) ? tmdbIdentity.aliases : []), ...(Array.isArray(aliases) ? aliases : [])];
 
   const pending = TMDB_ACTOR_NAMES_PENDING.get(cacheKey);
   if (cachedOnly) {
-    return pending ? copyPersonMetadata(pending.value) : readCachedPersonMetadata(cacheKey, searchTitle);
+    return pending ? copyPersonMetadata(pending.value) : readCachedPersonMetadata(cacheKey, searchTitle, explicitCandidate);
   }
   if (pending) {
     return waitForPersonMetadata(pending, title, budgetMs, awaitNames);
@@ -387,27 +472,44 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
   };
   const task = (async () => {
     try {
-      publish(await readCachedPersonMetadata(cacheKey, searchTitle));
-      // 复用 bangumi-data 中已经建立的 TMDB ID 映射，并用详情再次校验身份。
-      const identity = await cachedPersonSource(`${cacheKey}:identity`, async () => {
-        let candidate = null;
-        if (globals.useBangumiData) {
-          const local = (await searchBangumiData(searchTitle, ['tmdb'])).filter(item => item.titles.some(name =>
-            normalizePersonLookupTitle(name) === normalizePersonLookupTitle(searchTitle))
-            && (!year || String(item.begin || '').slice(0, 4) === year));
-          if (local.length === 1 && /^(tv|movie)\/\d+$/.test(String(local[0].siteId))) {
-            const [mediaType, id] = local[0].siteId.split('/');
-            const detail = readTmdbData(await tmdbApiGet(`${mediaType}/${id}?${tmdbQuery({ language: 'zh-CN' })}`));
-            candidate = selectTmdbActorCandidate(detail ? [{ ...detail, media_type: mediaType }] : [], title);
+      publish(await readCachedPersonMetadata(cacheKey, searchTitle, explicitCandidate));
+      let identity;
+      if (explicitCandidate) {
+        identity = { value: explicitCandidate, stale: false };
+        const stored = (await readCachedPersonSources(`${cacheKey}:`)).get('identity')?.value;
+        if (!stored || stored.id !== explicitCandidate.id || stored.media_type !== explicitCandidate.media_type) {
+          // 写回匹配流程确认的身份，后续无身份的请求可直接复用。
+          await cachedPersonSource(`${cacheKey}:identity`, async () => explicitCandidate,
+            value => Boolean(value?.id) && ['tv', 'movie'].includes(value.media_type), undefined, { force: true });
+        }
+      } else {
+        identity = await cachedPersonSource(`${cacheKey}:identity`, async () => {
+          let candidate = null;
+          const variants = personLookupVariants(title, lookupAliases);
+          const variantKeys = new Set(variants.map(normalizePersonLookupTitle));
+          // 复用 bangumi-data 中已经建立的 TMDB ID 映射，并用详情再次校验身份。
+          if (globals.useBangumiData) {
+            const local = (await searchBangumiData(searchTitle, ['tmdb'])).filter(item => item.titles.some(name =>
+              variantKeys.has(normalizePersonLookupTitle(name)))
+              && (!year || String(item.begin || '').slice(0, 4) === year));
+            if (local.length === 1 && /^(tv|movie)\/\d+$/.test(String(local[0].siteId))) {
+              const [mediaType, id] = local[0].siteId.split('/');
+              const detail = readTmdbData(await tmdbApiGet(`${mediaType}/${id}?${tmdbQuery({ language: 'zh-CN' })}`));
+              candidate = selectTmdbActorCandidate(detail ? [{ ...detail, media_type: mediaType }] : [], title, { query: detail?.name || searchTitle });
+            }
           }
-        }
-        if (!candidate) {
-          const searchResponse = await searchTmdbTitles(searchTitle, 'multi', { page: 1 });
-          candidate = selectTmdbActorCandidate(readTmdbData(searchResponse)?.results, title);
-        }
-        if (!candidate) candidate = await resolveSeasonPersonCandidate(title);
-        return candidate;
-      }, value => Boolean(value?.id) && ['tv', 'movie'].includes(value.media_type));
+          // 完整标题搜不到时，用基础标题、主标题、繁转简与别名逐个尝试。
+          if (!candidate) {
+            for (const query of variants) {
+              const searchResponse = await searchTmdbTitles(query, 'multi', { page: 1 });
+              candidate = selectTmdbActorCandidate(readTmdbData(searchResponse)?.results, title, { query });
+              if (candidate) break;
+            }
+          }
+          if (!candidate) candidate = await resolveSeasonPersonCandidate(title);
+          return candidate;
+        }, value => Boolean(value?.id) && ['tv', 'movie'].includes(value.media_type));
+      }
       const candidate = identity.value;
       if (!candidate) {
         log('warn', `[system] [tmdb] 未找到可靠的 TMDB 作品匹配，继续独立校验补充来源: ${title}`);
@@ -415,11 +517,16 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
 
       const creditsPath = candidate?.media_type === 'tv' ? 'aggregate_credits' : 'credits';
       const isAnimation = candidate?.genre_ids?.includes(16) || candidate?.genres?.some(genre => genre.id === 16)
-        || (!candidate && /【[^】]*(?:动漫|动画)/.test(title));
+        || /【[^】]*(?:动漫|动画)/.test(title);
       const sourceTitle = candidate?.personSeason ? (candidate.name || candidate.original_name) : searchTitle;
       const sourceYear = candidate?.personSeason ? String(candidate.first_air_date || '').slice(0, 4)
         : year || String(candidate?.first_air_date || candidate?.release_date || '').slice(0, 4);
       const bangumiTitle = `${sourceTitle}${sourceYear ? `(${sourceYear})` : ''}`;
+      // 百科查询候选：TMDB 正式名/原名优先，再试基础标题、季/部标题与别名。
+      const lookupTitles = uniqueLookupTitles([
+        candidate?.name, candidate?.original_name, candidate?.title, candidate?.original_title,
+        context.baseTitle, searchTitle, ...personSeasonTitles(context), ...lookupAliases
+      ], 10);
       publish({ workTitles: [searchTitle, candidate?.name, candidate?.original_name, candidate?.title, candidate?.original_title].filter(Boolean) });
       // Independent providers load together; partial failure must not discard another provider's names.
       const creditsLoader = async () => {
@@ -454,26 +561,21 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
           value => Array.isArray(value?.names) && value.names.length > 0, value => !value.incomplete)
           .then(result => { publish({ characterNames: result.value?.names || [] }); return result; }) : Promise.resolve(null),
         cachedPersonSource(`${cacheKey}:wiki`, async () => {
-          let res = await getWikipediaPersonMetadata(sourceTitle, sourceYear);
-          if ((!res || res.actorNames.length + res.characterNames.length === 0) && context.hasSeason) {
-            const CHINESE_DIGITS = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
-            const zhSeason = (context.season > 0 && context.season <= 10) ? CHINESE_DIGITS[context.season] : String(context.season);
-            const seasonTitles = [
-              `${context.baseTitle}_(第${zhSeason}季)`,
-              `${context.baseTitle}第${zhSeason}季`,
-              `${context.baseTitle}第${zhSeason}部`
-            ];
-            for (const sTitle of seasonTitles) {
-              try {
-                const altRes = await getWikipediaPersonMetadata(sTitle, sourceYear);
-                if (altRes && altRes.actorNames.length + altRes.characterNames.length > 0) {
-                  res = altRes;
-                  break;
-                }
-              } catch (_) {}
+          let res = null;
+          let lastError = null;
+          for (const wikiTitle of lookupTitles) {
+            try {
+              const current = await getWikipediaPersonMetadata(wikiTitle, sourceYear);
+              res = res || current;
+              if (current && current.actorNames.length + current.characterNames.length > 0) break;
+            } catch (error) {
+              lastError = error;
+              if (/限流/.test(error.message || '')) break;
             }
           }
-          return res;
+          // 所有候选标题都请求失败时按失败缓存（5 分钟后重试），不把临时故障当成本作品没有百科条目。
+          if (!res && lastError) throw lastError;
+          return res || { actorNames: [], characterNames: [] };
         }, value => Array.isArray(value?.actorNames) && Array.isArray(value?.characterNames))
           .then(result => { publish(result.value || {}); return result; }),
       ]);
@@ -499,27 +601,19 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
       // 每次都与百度百科合并名单（各来源只补不覆盖，取去重并集）：多个来源的意义就是拿全名单，
       // 只在缺项时补查会让「TMDB 有 5 个角色但百度有 20 个」这类情况整批丢掉百度独有的角色。
       {
-        const baiduTitle = context.hasSeason ? searchTitle : sourceTitle;
         const baiduYear = context.hasSeason ? year : sourceYear;
+        // TMDB 已确认是国产作品时，百度条目缺地区字段不再一票否决。
+        const trustTmdbRegion = isDomesticTmdbProduction(candidate);
         const baiduResult = await cachedPersonSource(`${cacheKey}:baidu-v2`,
           async () => {
             let res = null;
             let reason = '';
-            try {
-              res = await getBaiduPersonMetadata(baiduTitle, baiduYear, candidate?.media_type || '');
-            } catch (error) { reason = error.message; }
-            if ((!res || res.actorNames.length === 0) && context.hasSeason) {
-              const CHINESE_DIGITS = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
-              const zhSeason = (context.season > 0 && context.season <= 10) ? CHINESE_DIGITS[context.season] : String(context.season);
-              const fallbackTitles = [...new Set([`${context.baseTitle}第${zhSeason}季`, `${context.baseTitle}第${zhSeason}部`, sourceTitle]
-                .filter(name => name && name !== baiduTitle))];
-              for (const fallbackTitle of fallbackTitles) {
-                if (res && res.actorNames.length > 0) break;
-                try {
-                  const fallbackRes = await getBaiduPersonMetadata(fallbackTitle, baiduYear, candidate?.media_type || '');
-                  if (fallbackRes) res = fallbackRes;
-                } catch (error) { reason = error.message || reason; }
-              }
+            for (const baiduTitle of lookupTitles) {
+              try {
+                const current = await getBaiduPersonMetadata(baiduTitle, baiduYear, candidate?.media_type || '', { trustTmdbRegion });
+                if (current) res = current;
+                if (res && res.actorNames.length + res.characterNames.length > 0) break;
+              } catch (error) { reason = error.message || reason; }
             }
             // 带上真实原因：此前统一报「未找到匹配条目」，把「字段名没对上」误报成「没有这个条目」。
             if (!res) throw new Error(`百度百科无可用条目：${reason || '未取得页面内容'}`);
