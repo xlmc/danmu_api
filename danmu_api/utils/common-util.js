@@ -484,6 +484,30 @@ export function sanitizeSearchKeyword(str) {
   // 仅移除零宽字符、BOM等肉眼不可见的“幽灵字符”，保留空格和合法标点，确保源站搜索的命中率。
   return String(str).replace(/[\u200B-\u200F\uFEFF]/g, '').trim();
 }
+// 播放器（如 Infuse）可能把文件名或标题先做 URL 编码再放进参数或请求体；
+// 仅在出现 %XX 时解码，解码失败或结果未变化时保持原文，避免破坏正常标题。
+export function decodeUrlEncodedText(value) {
+  let text = String(value ?? '');
+  for (let round = 0; round < 2 && /%[0-9A-Fa-f]{2}/.test(text); round += 1) {
+    let decoded;
+    try {
+      decoded = decodeURIComponent(text);
+    } catch {
+      break;
+    }
+    if (decoded === text) break;
+    text = decoded;
+  }
+  return text;
+}
+
+// 播放器有时把年份写进标题（如 "The Demon Hunter (2023)"）；查 TMDB 前剥离尾部年份。
+export function splitTitleYear(title) {
+  const text = String(title || '').trim();
+  const match = text.match(/^(.*?)\s*[（(]((?:19|20)\d{2})[）)]\s*$/);
+  if (!match || !match[1].trim()) return { title: text, year: null };
+  return { title: match[1].trim(), year: Number(match[2]) };
+}
 
 /**
  * 剔除标题中的非文字字符（空格、标点、符号），仅保留文字与数字

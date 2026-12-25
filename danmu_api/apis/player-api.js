@@ -21,7 +21,7 @@ import { stripLinkOffset } from "../utils/offset-util.js";
 import { applySearchKeywordMapping, ensureRemoteTitleMapping, ensureCachedRemoteTitleMapping, resolveLocalTitleMapping, resolveCachedRemoteTitleMapping } from "../utils/title-mapping-url-util.js";
 import { filterMappingQualifierCandidates, filterMappingTargetCandidates, collectAutoMatchCandidates } from "../utils/auto-match-mapping-util.js";
 import { ensureRemoteAutoMatchMapping, getCachedRemoteAutoMatchMappingRules } from "../utils/auto-match-mapping-url-util.js";
-import { extractEpisodeTitle, convertChineseNumber, parseFileName, extractReleaseGroups, createDynamicPlatformOrder, normalizeTitleForMatch, extractYear, candidateMediaType, isTheatricalTitle, workIdentityConflict, titleMatches, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractAnimeTitle, buildTitleKeywordQueries, compoundTitleMatches, getExplicitSeasonNumber, formatDubVersionTitle, DUB_SOURCE_PATTERN } from "../utils/common-util.js";
+import { extractEpisodeTitle, convertChineseNumber, parseFileName, extractReleaseGroups, createDynamicPlatformOrder, normalizeTitleForMatch, extractYear, candidateMediaType, isTheatricalTitle, workIdentityConflict, titleMatches, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractAnimeTitle, buildTitleKeywordQueries, compoundTitleMatches, getExplicitSeasonNumber, formatDubVersionTitle, DUB_SOURCE_PATTERN, decodeUrlEncodedText, splitTitleYear } from "../utils/common-util.js";
 import { getTmdbMediaTitleById, getTmdbSeasonBoundaries, getDomesticPersonMetadataForTitle } from "../utils/tmdb-util.js";
 import { applyMergeLogic, MERGE_DELIMITER } from "../utils/merge-util.js";
 import { isVarietyBonusTitle } from '../utils/episode-category-util.js';
@@ -460,7 +460,7 @@ export async function searchAnime(url, preferAnimeId = null, preferSource = null
   const response = await (httpCacheContext.getStore() ? run() : runWithHttpCache(run));
   const previous = clientIp ? getLastSearch(clientIp) : null;
   const target = previous?.matchIdentity || previous?.failedMatch;
-  const keyword = normalizeTitleForMatch(url.searchParams.get('keyword') || '');
+  const keyword = normalizeTitleForMatch(decodeUrlEncodedText(url.searchParams.get('keyword') || ''));
   if (!target || Date.now() - previous.timestamp >= 180000 ||
       ![target.title, ...(target.tmdbIdentity?.aliases || [])].some(title => normalizeTitleForMatch(title) === keyword)) return response;
   const data = await response.json();
@@ -489,7 +489,7 @@ async function searchAnimeBody(url, preferAnimeId = null, preferSource = null, d
   const sourceOrder = searchSources ?? globals.sourceOrderArr;
   // Scoped searches never masquerade as complete manual-search caches.
   const scopedKey = key => searchScopeCacheKey(key, searchSources);
-  let queryTitle = url.searchParams.get("keyword");
+  let queryTitle = decodeUrlEncodedText(url.searchParams.get("keyword") || '');
   const skipTitleMapping = url.searchParams.get('_skipTitleMapping') === '1';
 
   const originalSearchKeyword = queryTitle;
@@ -2163,23 +2163,27 @@ async function matchAnimeWithTrace(url, req, clientIp) {
 
     // 处理请求体中的数据
     // 假设请求体包含一个字段，比如 { query: "anime name" }
-    const { fileName } = body;
-    logEvent('info', 'match.request', '[system] [match-trace] 播放器原始请求 ' + JSON.stringify({ fileName,
+    const { fileName: rawFileName } = body;
+    logEvent('info', 'match.request', '[system] [match-trace] 播放器原始请求 ' + JSON.stringify({ fileName: rawFileName,
       method: req.method, endpoint: '/api/v2/match', userAgent: req.headers.get('user-agent'), clientIp }),
-      { fileName, method: req.method, endpoint: '/api/v2/match', userAgent: req.headers.get('user-agent'), clientIp });
+      { fileName: rawFileName, method: req.method, endpoint: '/api/v2/match', userAgent: req.headers.get('user-agent'), clientIp });
     const requestMediaType = body.mediaType;
     if ((requestMediaType !== undefined && !['tv', 'movie'].includes(requestMediaType)) ||
         (body.year !== undefined && (!Number.isInteger(body.year) || body.year < 1900 || body.year > 2099)) ||
         (body.tmdbId !== undefined && (!/^[1-9]\d*$/.test(String(body.tmdbId)) || !Number.isSafeInteger(Number(body.tmdbId)) || !requestMediaType))) {
       return jsonResponse({ errorCode: 400, success: false, errorMessage: 'Invalid year, mediaType or tmdbId; tmdbId requires mediaType (tv/movie)' }, 400);
     }
-    if (typeof fileName !== 'string' || !fileName.trim()) {
+    if (typeof rawFileName !== 'string' || !rawFileName.trim()) {
       log("error", "[system] [match] Missing fileName parameter in request body");
       return jsonResponse(
         { errorCode: 400, success: false, errorMessage: "Missing fileName parameter" },
         400
       );
     }
+
+    // 部分播放器（如 Infuse）会先把文件名做 URL 编码再提交，先还原再解析标题与集号。
+    const fileName = decodeUrlEncodedText(rawFileName);
+    if (fileName !== rawFileName) log('info', `[system] [match] 解码 URL 编码文件名: ${fileName}`);
 
     // 解析fileName，提取平台偏好
     const { cleanFileName, preferredPlatform, releaseGroups } = parseFileName(fileName);
@@ -2821,7 +2825,7 @@ function prewarmPersonMetadata(titles) {
 export async function searchEpisodes(url, clientIp = null, options = {}) {
   const searchAnimeFn = options.searchAnimeFn || searchAnime;
   const tmdbTitleResolver = options.tmdbTitleResolver || getTmdbMediaTitleById;
-  let anime = url.searchParams.get('anime') || '';
+  let anime = decodeUrlEncodedText(url.searchParams.get('anime') || '');
   const rawTmdbId = (url.searchParams.get('tmdbId') || '').trim();
   const tmdbId = /^\d+$/.test(rawTmdbId) ? rawTmdbId : '';
   const episode = url.searchParams.get('episode') || '';
@@ -2839,6 +2843,12 @@ export async function searchEpisodes(url, clientIp = null, options = {}) {
   if (globals.animeTitleSimplified) {
     anime = simplized(anime);
     originalTitle = simplized(originalTitle);
+  }
+  // 播放器可能把年份写进标题（如 "The Demon Hunter (2023)"）：搜索用剥离年份的标题，年份留给身份识别与候选消歧。
+  let titleYear = null;
+  if (anime) {
+    const split = splitTitleYear(anime);
+    if (split.year) { anime = split.title; titleYear = split.year; }
   }
   if (!anime) {
     return jsonResponse(tmdbId
@@ -2912,7 +2922,7 @@ export async function searchEpisodes(url, clientIp = null, options = {}) {
   }
   if (!results.length && !coordinates && !tmdbId && canUseTmdb && performance.now() < deadline) {
     try {
-      const resolved = await resolveTmdbMatchIdentity({ title: anime, mediaType, signal: tmdbSignal() });
+      const resolved = await resolveTmdbMatchIdentity({ title: anime, year: titleYear || undefined, mediaType, signal: tmdbSignal() });
       if (resolved && resolved.title !== anime) {
         log('info', `[system] [episodes] TMDB 确认正式标题，补搜: ${resolved.title}`);
         searchData = mergeEpisodeSearchResults(searchData, await lookup(resolved.title));
@@ -2928,6 +2938,44 @@ export async function searchEpisodes(url, clientIp = null, options = {}) {
       log('info', `[system] [episodes] 缺少目标集，补查来源: ${fallbackSources.join(',')}`);
       searchData = mergeEpisodeSearchResults(searchData, await lookup(anime, fallbackSources));
       results = await collect(searchData);
+    }
+  }
+  // 同名条目消歧：多源可能返回同名不同年的条目（如 2023 动画与 2020 同名电视剧），
+  // 只在候选年份明显分歧时花一次 TMDB 身份查询，按年份与动画/类型冲突剔除。
+  const candidateYear = item => Number(String(item?.startDate || '').slice(0, 4)) || extractYear(item?.animeTitle || item?.title || '');
+  const candidateYears = results.map(({ animeItem }) => candidateYear(animeItem)).filter(Boolean);
+  const hasYearSpread = candidateYears.length > 1 && Math.max(...candidateYears) - Math.min(...candidateYears) > 1;
+  if (results.length > 1 && hasYearSpread) {
+    let disambiguation = identity;
+    const expectedYear = requestedYear || titleYear || null;
+    if (!disambiguation && canUseTmdb && performance.now() < deadline) {
+      try {
+        disambiguation = await resolveTmdbMatchIdentity(tmdbId
+          ? { tmdbId, mediaType, signal: tmdbSignal() }
+          : { title: anime, year: expectedYear || undefined, mediaType, signal: tmdbSignal() });
+      } catch (error) {
+        log('warn', `[system] [episodes] TMDB 候选消歧失败: ${error.message}`);
+      }
+    }
+    const acceptableYears = [...new Set([disambiguation?.year, disambiguation?.seasonYear, disambiguation?.episodeYear, expectedYear,
+      ...(disambiguation?.seasons || []).map(item => item.year)].filter(Boolean).map(Number))];
+    if (disambiguation || acceptableYears.length) {
+      const kept = results.filter(({ animeItem }) => {
+        const year = candidateYear(animeItem);
+        if (acceptableYears.length && year && !acceptableYears.some(item => Math.abs(item - year) <= 1)) {
+          log('info', `[system] [episodes] 按年份剔除同名候选：${animeItem.animeTitle}（候选 ${year}，期望 ${acceptableYears.join('/')}）`);
+          return false;
+        }
+        if (disambiguation) {
+          const reason = workIdentityConflict(animeItem, { tmdbIdentity: disambiguation });
+          if (reason) {
+            log('info', `[system] [episodes] 按 TMDB 身份剔除候选：${animeItem.animeTitle}，原因=${reason}`);
+            return false;
+          }
+        }
+        return true;
+      });
+      if (kept.length) results = kept;
     }
   }
   log('info', `[system] [episodes] 找到 ${results.length} 个含目标集的候选`);
