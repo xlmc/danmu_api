@@ -81,7 +81,7 @@ export function personLookupTitle(value) {
 /** Only strip explicit season suffixes; keep the original title for exact matching. */
 export function personSeasonContext(title) {
   const fullTitle = personLookupTitle(title);
-  const match = fullTitle.match(/\s*(?:第\s*([0-9一二三四五六七八九十百]+)\s*季|(最终|最終|完结|完結)季|season\s*(\d+)|\s+s(\d+)|(?<!\d)(\d{1,2}))\s*$/i);
+  const match = fullTitle.match(/\s*(?:第\s*([0-9一二三四五六七八九十百]+)\s*[季部]|(最终|最終|完结|完結)季|season\s*(\d+)|\s+s(\d+)|(?<!\d)(\d{1,2}))\s*$/i);
   const baseTitle = match ? fullTitle.slice(0, match.index).trim() : fullTitle;
   const number = match && !match[2] ? Number(match[1] ? convertChineseNumber(match[1]) : match[3] || match[4] || match[5]) : null;
   return { fullTitle, baseTitle, season: number, finalSeason: Boolean(match?.[2]), hasSeason: Boolean(match && baseTitle),
@@ -460,7 +460,8 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
             const zhSeason = (context.season > 0 && context.season <= 10) ? CHINESE_DIGITS[context.season] : String(context.season);
             const seasonTitles = [
               `${context.baseTitle}_(第${zhSeason}季)`,
-              `${context.baseTitle}第${zhSeason}季`
+              `${context.baseTitle}第${zhSeason}季`,
+              `${context.baseTitle}第${zhSeason}部`
             ];
             for (const sTitle of seasonTitles) {
               try {
@@ -510,9 +511,15 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
             if ((!res || res.actorNames.length === 0) && context.hasSeason) {
               const CHINESE_DIGITS = ['', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
               const zhSeason = (context.season > 0 && context.season <= 10) ? CHINESE_DIGITS[context.season] : String(context.season);
-              try {
-                res = await getBaiduPersonMetadata(`${context.baseTitle}第${zhSeason}季`, baiduYear, candidate?.media_type || '');
-              } catch (error) { reason = error.message || reason; }
+              const fallbackTitles = [...new Set([`${context.baseTitle}第${zhSeason}季`, `${context.baseTitle}第${zhSeason}部`, sourceTitle]
+                .filter(name => name && name !== baiduTitle))];
+              for (const fallbackTitle of fallbackTitles) {
+                if (res && res.actorNames.length > 0) break;
+                try {
+                  const fallbackRes = await getBaiduPersonMetadata(fallbackTitle, baiduYear, candidate?.media_type || '');
+                  if (fallbackRes) res = fallbackRes;
+                } catch (error) { reason = error.message || reason; }
+              }
             }
             // 带上真实原因：此前统一报「未找到匹配条目」，把「字段名没对上」误报成「没有这个条目」。
             if (!res) throw new Error(`百度百科无可用条目：${reason || '未取得页面内容'}`);
