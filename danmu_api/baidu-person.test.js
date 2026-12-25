@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Globals } from './configs/globals.js';
 import { extractBaiduPersonMetadata, getBaiduPersonMetadata } from './utils/baidu-person-util.js';
-import { getDomesticPersonMetadataForTitle, getBangumiSeriesCharacterNames } from './utils/tmdb-util.js';
+import { getDomesticPersonMetadataForTitle, getBangumiSeriesCharacterNames, personSeasonContext } from './utils/tmdb-util.js';
 import { cachedPersonSource, personCacheIdentity, readCachedPersonSources } from './utils/person-source-cache.js';
 import { getComment, getCommentByUrl, getSegmentComment } from './apis/player-api.js';
 import { setCommentCache } from './utils/cache-util.js';
@@ -435,4 +435,62 @@ test('百度补充的角色经普通、URL和分段弹幕入口实际过滤，�
     for (const response of responses) assert.deepEqual((await response.json()).comments.map(c=>c.m),['剧情很好看']);
     assert.equal(calls,1);
   } finally { globalThis.fetch=original; Globals.init({}); Globals.animes=[]; Globals.commentCache=new Map(); }
+});
+
+test('人物查询识别第N部后缀并从 TMDB/百科获取名单过滤弹幕', async () => {
+  const partContext = personSeasonContext('仙剑奇侠传 第一部(2005)【电视剧】from youku');
+  assert.equal(partContext.baseTitle, '仙剑奇侠传');
+  assert.equal(partContext.season, 1);
+  assert.equal(partContext.hasSeason, true);
+  assert.equal(partContext.year, '2005');
+  assert.equal(personSeasonContext('乡村爱情 第十部(2017)').season, 10);
+
+  Globals.init({ BLOCK_DOMESTIC_CELEBRITIES: 'true', USE_BANGUMI_DATA: 'false', LOG_LEVEL: 'error' });
+  const original = globalThis.fetch;
+  const requested = [];
+  globalThis.fetch = async input => {
+    const raw = String(input?.url || input);
+    requested.push(raw);
+    const path = decodeURIComponent(new URL(raw).pathname);
+    if (path.includes('/3/')) {
+      if (path.endsWith('/search/multi') || path.endsWith('/search/tv')) {
+        return Response.json({ results: [{ id: 8757, media_type: 'tv', name: '仙剑奇侠传', original_name: '仙剑奇侠传', first_air_date: '2005-01-24', genre_ids: [18] }] });
+      }
+      if (path.endsWith('/tv/8757/aggregate_credits')) {
+        return Response.json({ cast: [
+          { id: 99001, name: '胡歌', roles: [{ character: '李逍遥' }] },
+          { id: 99002, name: '刘亦菲', roles: [{ character: '赵灵儿' }] }
+        ] });
+      }
+      if (path.endsWith('/tv/8757')) {
+        return Response.json({ id: 8757, name: '仙剑奇侠传', original_name: '仙剑奇侠传', first_air_date: '2005-01-24',
+          genres: [{ id: 18, name: '剧情' }], seasons: [{ season_number: 1, air_date: '2005-01-24' }] });
+      }
+      if (path.endsWith('/person/99001')) return Response.json({ id: 99001, name: '胡歌', also_known_as: [] });
+      if (path.endsWith('/person/99002')) return Response.json({ id: 99002, name: '刘亦菲', also_known_as: [] });
+      return Response.json({ results: [] });
+    }
+    if (path === '/item/仙剑奇侠传') {
+      return new Response(html('仙剑奇侠传', castRow('胡歌', '李逍遥'), { year: '2005' }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  try {
+    const metadata = await getDomesticPersonMetadataForTitle('仙剑奇侠传 第一部(2005)【电视剧】from youku', { budgetMs: 10000 });
+    assert.ok(metadata.actorNames.includes('胡歌'), '演员名单应包含胡歌');
+    assert.ok(metadata.actorNames.includes('刘亦菲'), '演员名单应包含刘亦菲');
+    assert.ok(metadata.characterNames.includes('李逍遥'), '角色名单应包含李逍遥');
+    assert.ok(metadata.characterNames.includes('赵灵儿'), '角色名单应包含赵灵儿');
+    assert.notEqual(metadata.status, 'unavailable');
+    const result = filterDanmusByBlockedNames(
+      [{ m: '胡歌演技不错' }, { m: '李逍遥真帅' }, { m: '剧情好看' }],
+      metadata.names,
+      { actorNames: metadata.actorNames, characterNames: metadata.characterNames }
+    );
+    assert.deepEqual(result.danmus.map(item => item.m), ['剧情好看']);
+    assert.ok(requested.some(url => url.includes('/aggregate_credits')), '应请求 TMDB 演员表');
+  } finally {
+    globalThis.fetch = original;
+    Globals.init({});
+  }
 });
