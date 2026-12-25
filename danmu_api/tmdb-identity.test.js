@@ -850,3 +850,42 @@ test('failed match without TMDB identity keeps same-name candidates in follow-up
   assert.deepEqual(result.fallback.otherClient.animes.map(anime => anime.animeId).sort(), [4874577, 718451]);
   assert.equal(result.fallback.episodes.animes.length, 2);
 });
+
+test('match endpoint decodes a URL-encoded fileName from Infuse', async () => {
+  const tmdb = { results: [{ id: 12, name: '示例', original_name: 'Example', first_air_date: '2024-01-01' }],
+    details: { id: 12, name: '示例', original_name: 'Example', first_air_date: '2024-01-01' } };
+  const decoded = await adaptiveFixture(encodeURIComponent('Example (2024) - S01E02'), title => title === '示例' ? [fixtureAnime('示例', 2024)] : [], { tmdb });
+  assert.equal(decoded.data.isMatched, true, JSON.stringify(decoded.data));
+  assert.equal(decoded.data.tmdb.key, 'tv:12');
+  assert.deepEqual(decoded.searches, ['Example', '示例']);
+});
+
+test('Infuse episode search decodes the title, strips its year and drops same-name works of another year', async () => {
+  Globals.init({RATE_LIMIT_MAX_REQUESTS:'0',TOKEN:'87654321',SOURCE_ORDER:'tencent',PLATFORM_ORDER:'tencent',MERGE_SOURCE_PAIRS:'',LOCAL_CACHE_ENABLED:'false',LOCAL_REDIS_URL:'',USE_BANGUMI_DATA:'false',TITLE_MAPPING_TABLE:'',TITLE_MAPPING_TABLE_URL:'',AUTO_MATCH_MAPPING_TABLE:'',AUTO_MATCH_MAPPING_TABLE_URL:'',TMDB_API_KEY:'test-key',BILIBILI_UGC_ENABLED:'false',LOG_LEVEL:'error',MATCH_SEARCH_BUDGET_MS:'0'});
+  Globals.animes=[];Globals.episodeIds=[];Globals.episodeNum=10001;Globals.searchCache=new Map();Globals.lastSelectMap=new Map();Globals.queryCacheInitialized=false;
+  const source=getSourceByKey('tencent');const saved={search:source.search,handle:source.handleAnimes,fetch:globalThis.fetch};
+  const keywords=[];
+  const links=prefix=>[1,2].map(i=>({url:`https://v.qq.com/x/cover/${prefix}${i}.html`,title:`【tencent】 第${i}集`}));
+  const catalog = title => title==='沧元图' ? [
+    {animeId:4283592,bangumiId:'4283592',animeTitle:'沧元图(2023)【动漫】from tencent',source:'tencent',type:'tvseries',startDate:'2023-01-01',episodeCount:2,links:links('cy')},
+    {animeId:7882153,bangumiId:'7882153',animeTitle:'沧元图(2020)【电视剧】from tencent',source:'tencent',type:'tvseries',startDate:'2020-01-01',episodeCount:2,links:links('cy2')},
+  ] : [];
+  source.search=async title=>{keywords.push(title);return [{title}];};
+  source.handleAnimes=async(raw,_title,results,details)=>{for(const item of catalog(raw[0].title)){const anime=structuredClone(item);addAnime(anime,details);const {links:_,...dto}=anime;results.push(dto);}};
+  globalThis.fetch=async input=>{const url=new URL(input);
+    if(url.pathname==='/3/search/tv')return Response.json({results:[{id:229192,name:'沧元图',original_name:'沧元图',first_air_date:'2023-01-01'}]});
+    if(url.pathname==='/3/tv/229192')return Response.json({id:229192,name:'沧元图',original_name:'沧元图',first_air_date:'2023-01-01',genres:[{id:16}],seasons:[{season_number:1,air_date:'2023-01-01'}]});
+    if(url.pathname.includes('/season/'))return new Response('',{status:404});
+    throw new Error('unexpected TMDB request: '+url);
+  };
+  const request=path=>handleRequest(new Request('http://localhost/87654321/api/v2/'+path),Globals.env,'node','127.0.0.1');
+  try{
+    const encoded=await(await request('search/episodes?anime='+encodeURIComponent('沧元图 (2023)')+'&episode=2')).json();
+    assert.deepEqual(encoded.animes.map(anime=>anime.animeId),[4283592]);
+    assert.deepEqual(keywords,['沧元图']);
+    const plain=await(await request('search/episodes?anime='+encodeURIComponent('沧元图')+'&episode=2')).json();
+    assert.deepEqual(plain.animes.map(anime=>anime.animeId),[4283592]);
+    const byId=await(await request('search/episodes?tmdbId=229192&episode=2')).json();
+    assert.deepEqual(byId.animes.map(anime=>anime.animeId),[4283592]);
+  }finally{source.search=saved.search;source.handleAnimes=saved.handle;globalThis.fetch=saved.fetch;}
+});
