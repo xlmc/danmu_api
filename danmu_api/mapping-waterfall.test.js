@@ -108,6 +108,15 @@ test('标题只允许精确目标或明确季名后缀，拒绝近似作品', ()
   assert.equal(candidateMatchesMappingTitle({ animeTitle: '吞噬星空外传' }, mapping), false);
 });
 
+test('标题后缀接受「第N部/期」季标识，与 matchSeason 一致', () => {
+  const mapping = { targetTitle: '仙剑奇侠传' };
+  assert.equal(candidateMatchesMappingTitle({ animeTitle: '仙剑奇侠传 第一部(2005)【电视剧】from youku' }, mapping), true);
+  assert.equal(candidateMatchesMappingTitle({ animeTitle: '仙剑奇侠传 第2部' }, mapping), true);
+  assert.equal(candidateMatchesMappingTitle({ animeTitle: '仙剑奇侠传 第三期' }, mapping), true);
+  assert.equal(candidateMatchesMappingTitle({ animeTitle: '仙剑奇侠传外传' }, mapping), false);
+  assert.equal(candidateMatchesMappingTitle({ animeTitle: '仙剑奇侠传幻璃镜' }, mapping), false);
+});
+
 test('本机季集规则优先于相同键的远程缓存规则', () => {
   const local = parseAutoMatchMappingRules('作品 S01E01~E03 -> 本机目标 S01E11~E13').rules;
   const remote = parseAutoMatchMappingRules('作品 S01E01~E03 -> 远程目标 S01E21~E23').rules;

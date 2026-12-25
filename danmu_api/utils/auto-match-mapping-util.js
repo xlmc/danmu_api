@@ -404,7 +404,7 @@ export function candidateMatchesMappingTitle(anime, mapping) {
     if (candidate === expected) return true;
     if (!candidate.startsWith(expected)) return false;
     const suffix = candidate.slice(expected.length);
-    return /^(?:第[一二三四五六七八九十百\d]+季|season\d+|s\d+)$/i.test(suffix);
+    return /^(?:第[零一二三四五六七八九十百千万两\d]+[季期部]|season\d+|s\d+)$/i.test(suffix);
   });
 }
 

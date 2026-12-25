@@ -728,3 +728,28 @@ test('不同平台的同名同季候选仍由年份区分', async () => {
     assert.equal((await match('诛仙.2022.S04E09.mkv')).isMatched, false);
   } finally { restoreSecond(); restoreFirst(); }
 });
+
+test('SenPlayer 请求「仙剑奇侠传 S01E01」可命中优酷「第一部」条目，但不会串季', async () => {
+  reset({ SOURCE_ORDER: 'youku', PLATFORM_ORDER: 'youku', TITLE_MAPPING_TABLE: '',
+    TMDB_API_KEY: '', PROXY_URL: '', BILIBILI_UGC_ENABLED: 'false', LOG_LEVEL: 'error' });
+  const data = { animeId: 3295862, bangumiId: 'xianjian-part1', source: 'youku', type: '电视剧', typeDescription: '电视剧',
+    animeTitle: '仙剑奇侠传 第一部(2005)【电视剧】from youku', episodeCount: 34,
+    links: Array.from({ length: 34 }, (_, i) => ({ url: `https://v.youku.com/v_show/id_${i + 1}.html`,
+      title: `【youku】 第${i + 1}集 仙剑奇侠传 第一部 ${String(i + 1).padStart(2, '0')}` })) };
+  const restore = installSource('youku', data, async title => [{ title }]);
+  try {
+    const req = new Request('http://localhost/87654321/api/v2/match', { method: 'POST',
+      headers: { 'content-type': 'application/json', 'user-agent': 'SenPlayer/test' },
+      body: JSON.stringify({ fileName: '仙剑奇侠传 - S01E01' }) });
+    const first = await (await handleRequest(req, Globals.env, 'node', '127.0.0.1')).json();
+    assert.equal(first.isMatched, true);
+    assert.match(first.matches[0].animeTitle, /第一部/);
+    assert.ok(first.matches[0].episodeTitle.includes('第1集'));
+
+    const secondReq = new Request('http://localhost/87654321/api/v2/match', { method: 'POST',
+      headers: { 'content-type': 'application/json', 'user-agent': 'SenPlayer/test' },
+      body: JSON.stringify({ fileName: '仙剑奇侠传 - S02E01' }) });
+    const second = await (await handleRequest(secondReq, Globals.env, 'node', '127.0.0.1')).json();
+    assert.equal(second.isMatched, false);
+  } finally { restore(); Globals.logBuffer = []; }
+});
