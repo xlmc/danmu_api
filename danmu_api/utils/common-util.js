@@ -278,7 +278,7 @@ const RELEASE_GROUP_NOISE = /^(?:\d{3,4}p|4k|8k|hdr|dv|dolby[ ._-]*vision|web|dl
 // releaseGroups even when the runtime list is not initialized yet.
 const PLATFORM_MARKERS = new Set([
   'qq', 'tencent', 'qiyi', 'iqiyi', 'imgo', 'mango', 'youku', 'bilibili',
-  'bilibili1', 'migu', 'hanjutv', 'renren', 'sohu', 'leshi', 'hongguo', 'bahamut'
+  'bilibili1', 'migu', 'hanjutv', 'renren', 'sohu', 'leshi', 'hongguo', 'bahamut', 'dongmanguo', 'jcy'
 ]);
 
 function isReleaseGroupNoise(value) {
@@ -577,7 +577,7 @@ export function compoundTitleMatches(candidate, query) {
 }
 
 // 来源后缀（如「【动漫】from tencent」）：合并源的「from a&b&c」由 stripSeasonMarkerDecorations 循环逐段剥离
-const SOURCE_SUFFIX_PATTERN = /(?<![A-Za-z])from\s+(?:tencent|youku|iqiyi|imgo|mango|bilibili1?|migu|sohu|leshi|hongguo|hanjutv|renren|bahamut|tmdb|custom|local)\s*$/i;
+const SOURCE_SUFFIX_PATTERN = /(?<![A-Za-z])from\s+(?:tencent|youku|iqiyi|imgo|mango|bilibili1?|migu|sohu|leshi|hongguo|hanjutv|renren|bahamut|dongmanguo|jcy|tmdb|custom|local)\s*$/i;
 
 // 特别篇后缀：Emby/Jellyfin 把特别篇放在第 0 季，源站标题通常只写「特别篇/OVA/SP」
 const SPECIAL_SEASON_SUFFIX_PATTERN = /(?:特别篇|特別篇|番外篇?|(?<![A-Za-z])(?:OVA|OAD|SP|Specials?))\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3}|[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ])?$/i;

@@ -1,3 +1,13 @@
+## 接入动漫共和国与囧次元源（上游 1.23.0 选择性吸收）
+
+- 从上游 1.23.0（PR #621，提交 `14b418f`；上游 `main` HEAD `81c7bb1`）移植动漫共和国（`dongmanguo`）与囧次元（`jcy`）两源及其私有协议/加密模块（`dongmanguo-esdk.js`、`jcy-esdk.js`），并接入 `registry.js`、`policy.js`、`envs.js`（`ALLOWED_PLATFORMS`/`ALLOWED_SOURCES`/`MERGE_ALLOWED_SOURCES`）、`common-util.js` 来源后缀与平台标记、日志元数据与控制台来源名。
+- `http-util.js` 的 `httpGet` 新增 `rawData` 选项（跳过 JSON.parse，保留 19 位 mediaId/分集 ID 原文精度），`httpPost` 新增 `base64Data` 选项（读取二进制响应转 base64，非 2xx 仍按 HTTP 状态抛错）。
+- 按自用约束裁剪：未引入上游 dan-any 3.x/3.6.6、设备身份轮换、`source-channels` 通道框架、`http-shared-ssrf.js`、`shumei-util.js` 及对优酷等既有核心源的改写；`jcy` 寻址节点的内网/回环/本地域名过滤改用内置公网 IP 校验实现。默认 `SOURCE_ORDER` 未改动，需在 `SOURCE_ORDER`（及自动匹配需要的 `PLATFORM_ORDER`）中加入 `dongmanguo,jcy` 才参与默认源搜索，也可手动指定来源使用。
+- 弹幕池诱饵问题已修复：上游原实现直接用 masterSecret 加解密业务请求、32hex deviceId、X-Platform=Android 与错误指纹字段，导致服务端下发「当前为破解版…」反破解诱饵池。现改为官方客户端口径：64hex deviceId、HMAC-SHA256(masterSecret, "device:"+deviceId) 的 64 字节 ASCII hex 派生设备密钥；jcy 的 negotiate 用该密钥加密/解密（platform=android），后续会话使用返回的 deviceSecret 与 keyVersion，dm 直接用派生密钥加解密（packet 首字节 3 或 X-Encrypted 头识别密文）；X-Platform=android，19 字段设备指纹（无 acert、pt=android、hv=av、bi 含 U+200B/U+2060 标记），jcy 补充 trace 头，dongmanguo 指纹 profile 用 av=1.4.26 / avc=126 / pkg=com.sdmnfowa.soad.p1，并按 bootstrap 响应 Date 校准时间偏移。未做假数据或过滤掩盖。
+- 修复后线上真实源复验（2026-12-28，本机直连）：两源搜索「凡人修仙传」均 2 条真实标题；jcy 选「凡人修仙传」（mediaId=341797010723332120）得 208 集，首集 `jcy:341797010723332120:mp4:1` 拉到 2677 条弹幕（格式化 2677，诱饵命中 0，样例「来了来了 / 这是 / 来 / 念头通达」）；dongmanguo 选「凡人修仙传 年番」（mediaId=318186697282416643）得 206 集，首集 `dongmanguo:318186697282416643:cn:1` 拉到 6 条弹幕（格式化 6，诱饵命中 0，样例「有人吗 / 留情不留种 韩立真出生 / 没人说话」）。
+- CI 冒烟同步：`.github/workflows/tests.yml` 与 `docker-image.yml` 中写死的注册源数量断言由 12 更新为 14，并校验 `dongmanguo`、`jcy` 已注册（同步更新 `merge-images.test.mjs` 对应断言）。
+- 回归：新增 `danmu_api/dongmanguo-esdk.test.js`、`danmu_api/dongmanguo-source.test.js`、`danmu_api/jcy-source.test.js`（改编自上游参考测试，去除 dan-any 断言并补 HTTP 扩展与路由/白名单校验），共 27 项测试（含派生密钥、android 平台、64hex 设备 ID 与指纹签名校验），全量 `npm test` 496 项全通过。
+
 ## 红果 suggest 联想搜索兜底
 
 - 移植上游 bca3f18（#616）的红果 suggest 联想兜底：App 主搜索 search/tab/v 返回空或失败且预算未耗尽时，调用 GET /reading/bookapi/search/suggest/v（简单参数 { query: keyword }），从 query_result_v2 映射剧集（keyword/series_id 作为 seriesId、去高亮标签标题、集数、年份与封面），按 seriesId 去重并限制在 MAX_SEARCH_ITEMS 内；同系列多季结果会用「剧名第」补查最多 2 组关键词，补查单点失败不影响其余结果合并。suggest 无结果或失败时仍走原有官网 API 与 SSR 兜底。
