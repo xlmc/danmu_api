@@ -593,8 +593,116 @@ function getConfiguredMergePlatforms(options) {
         .map(parts => parts.join('&')))];
 }
 
+function findEnvItemByKey(key) {
+    return Object.values(envVariables).flat().find(entry => entry && entry.key === key);
+}
+
+const GROUP_PLATFORM_LABELS = {
+    tencent: '腾讯视频', youku: '优酷', iqiyi: '爱奇艺', imgo: '芒果TV', bilibili: 'B站',
+    migu: '咪咕', sohu: '搜狐', leshi: '乐视', hongguo: '红果短剧', hanjutv: '韩剧TV',
+    renren: '人人视频', bahamut: '巴哈姆特', dongmanguo: '动漫共和国', jcy: '囧次元'
+};
+
+function platformGroupLabel(value) {
+    return String(value || '').split('&').map(function(p) { return GROUP_PLATFORM_LABELS[p] || p; }).join(' + ');
+}
+
+function renderSelectedGroupTag(val) {
+    var isAuto = String(val).trim().toLowerCase() === "auto";
+    var cls = isAuto ? "selected-tag selected-tag-auto" : "selected-tag";
+    var text = isAuto ? "auto（自动继承合并组）" : (platformGroupLabel(val) + "  [" + val + "]");
+    return '<div class="' + cls + '" draggable="true" data-value="' + escapeHtml(val) + '">' +
+        '<span class="tag-text">' + escapeHtml(text) + '</span>' +
+        '<button type="button" class="remove-btn" onclick="removeSelectedTag(this)">×</button></div>';
+}
+
+function computeInheritedPlatformGroups() {
+    var options = (findEnvItemByKey('ANIME_PLATFORM_ORDER') || findEnvItemByKey('PLATFORM_ORDER') || {}).options || Object.keys(GROUP_PLATFORM_LABELS);
+    var aliases = platformNameAliases;
+    var mergeGroups = getConfiguredMergePlatforms(options);
+    var rawSource = String(readLocalEnvValue('SOURCE_ORDER') || '').split(/[,，]/).map(function(x) {
+        var t = x.trim(); return aliases[t] || t;
+    }).filter(function(x, i, arr) { return x && options.includes(x) && arr.indexOf(x) === i; });
+    var covered = new Set();
+    var result = [];
+    mergeGroups.forEach(function(g) {
+        var parts = g.split('&').filter(function(p) { return rawSource.includes(p) && !covered.has(p); });
+        if (!parts.length) return;
+        parts.forEach(function(p) { covered.add(p); });
+        var label = parts.join('&');
+        if (!result.includes(label)) result.push(label);
+    });
+    rawSource.forEach(function(src) {
+        if (!covered.has(src) && !result.includes(src)) { result.push(src); covered.add(src); }
+    });
+    if (!result.length && rawSource.length) return [rawSource.join('&')];
+    return result;
+}
+
+function platformGroupsFlowHtml(groups) {
+    if (!groups.length) return '<span class="text-gray">未配置启用源</span>';
+    return '<div class="env-flow-chips">' + groups.map(function(g, idx) {
+        return (idx > 0 ? '<span class="env-flow-arrow">→</span>' : '') +
+            '<span class="env-flow-chip">' + escapeHtml(platformGroupLabel(g)) + '</span>';
+    }).join('') + '</div>';
+}
+
+function autoOrderPreviewHtml() {
+    var groups = computeInheritedPlatformGroups();
+    return '<div><strong>当前继承的实际搜索顺序（来自合并组 MERGE_SOURCE_PAIRS + 剩余 SOURCE_ORDER）：</strong></div>' +
+        platformGroupsFlowHtml(groups) +
+        '<div style="margin-top:4px;color:var(--theme-muted)">修改合并组或平台顺序后自动同步，无需再手抄一遍。</div>';
+}
+
+function updateAutoPreviewBox() {
+    var box = document.getElementById('auto-order-preview-box');
+    if (!box) return;
+    var selected = getSelectedTagElements().map(function(el) { return String(el.dataset.value || '').trim(); });
+    var isAuto = !selected.length || selected.includes('auto');
+    box.style.display = isAuto ? "" : "none";
+    if (isAuto) box.innerHTML = autoOrderPreviewHtml();
+}
+
+function useAutoPlatformOrder() {
+    var container = document.getElementById('selected-tags');
+    if (!container) return;
+    container.classList.remove('empty');
+    container.innerHTML = renderSelectedGroupTag('auto');
+    updateTagStates();
+    updateAutoPreviewBox();
+    setupDragAndDrop();
+}
+
+function renderAvailableTagsHtml(options, isGroupKey) {
+    return options.map(function(opt) {
+        var label = isGroupKey ? platformGroupLabel(opt) : opt;
+        return '<div class="available-tag" data-value="' + escapeHtml(opt) + '" onclick="addSelectedTag(this)">' + escapeHtml(label) + '</div>';
+    }).join('');
+}
+
+function renderGroupOrderSectionHtml(configuredMergePlatforms) {
+    var html = '<div id="auto-order-preview-box">' + autoOrderPreviewHtml() + '</div>' +
+        '<label>跟随合并组（推荐，设置一遍永久同步）</label>' +
+        '<div class="form-help">直接保存 <code>auto</code>，后台每次自动按 MERGE_SOURCE_PAIRS 合并组顺序 + SOURCE_ORDER 剩余启用源执行，不再重复维护。</div>' +
+        '<button type="button" class="btn btn-secondary btn-auto-follow" onclick="useAutoPlatformOrder()">设为 auto（自动跟随合并组）</button>' +
+        '<label style="margin-top:10px">已配置的源合并组 (点击转为自定义顺序)</label>' +
+        '<div class="form-help">来自 MERGE_SOURCE_PAIRS；从 auto 切换为自定义后按点击顺序排列（留空或选 auto 都会自动继承）。</div>' +
+        '<div class="available-tags" id="configured-merge-tags">' +
+        configuredMergePlatforms.map(function(group) {
+            return '<div class="available-tag" data-value="' + escapeHtml(group) + '" onclick="addSelectedTag(this)">' + escapeHtml(platformGroupLabel(group)) + '</div>';
+        }).join('') + '</div>';
+    if (configuredMergePlatforms.length) {
+        html += '<button type="button" class="btn btn-secondary" onclick="useConfiguredMergeOrder()">填入当前合并组顺序</button>';
+    } else {
+        html += '<div class="form-help">尚未配置源合并组，选 auto 时会直接按 SOURCE_ORDER 启用源顺序分组。</div>';
+    }
+    return html;
+}
+
 function useConfiguredMergeOrder() {
-    const item = Object.values(envVariables).flat().find(entry => entry.key === 'PLATFORM_ORDER');
+    var item = editingKeyName === 'ANIME_PLATFORM_ORDER'
+        ? findEnvItemByKey('ANIME_PLATFORM_ORDER')
+        : findEnvItemByKey('PLATFORM_ORDER');
     if (!item) return;
     const groups = getConfiguredMergePlatforms(item.options || []);
     if (groups.length === 0) return;
@@ -686,13 +794,13 @@ function renderValueInput(item) {
         // 排序配置中重复项没有语义，渲染时顺便清理历史脏数据。
         const selectedValues = stringValue
             ? [...new Set(stringValue.split(',').map(v => v.trim()).filter(v => v)
-                .map(v => currentKey === 'PLATFORM_ORDER' ? [...new Set(v.split('&').map(p => p.trim()).map(p => platformNameAliases[p] || p))].join('&') : v))]
+                .map(v => v.toLowerCase() === 'auto' ? 'auto' : (currentKey === 'PLATFORM_ORDER' || currentKey === 'ANIME_PLATFORM_ORDER' ? [...new Set(v.split('&').map(p => p.trim()).map(p => platformNameAliases[p] || p))].join('&') : v)))]
             : [];
 
         // 检查是否为 SOURCE_ORDER，如果是则不显示合并模式
         const shouldShowMergeMode = currentKey === 'MERGE_SOURCE_PAIRS';
-        const configuredMergePlatforms = currentKey === 'PLATFORM_ORDER'
-            ? getConfiguredMergePlatforms(options) : [];
+        const isPlatformGroupKey = currentKey === 'PLATFORM_ORDER' || currentKey === 'ANIME_PLATFORM_ORDER';
+        const configuredMergePlatforms = isPlatformGroupKey ? getConfiguredMergePlatforms(options) : [];
 
         // 每次渲染时重置合并模式状态
         isMergeMode = false;
@@ -711,12 +819,7 @@ function renderValueInput(item) {
             <label>已选择 (拖动调整顺序)</label>
             <div class="multi-select-container">
                 <div class="selected-tags \${selectedValues.length === 0 ? 'empty' : ''}" id="selected-tags">
-                    \${selectedValues.map(val => \`
-                        <div class="selected-tag" draggable="true" data-value="\${val}">
-                            <span class="tag-text">\${val}</span>
-                            <button type="button" class="remove-btn" onclick="removeSelectedTag(this)">×</button>
-                        </div>
-                    \`).join('')}
+                    \${selectedValues.map(val => renderSelectedGroupTag(val)).join('')}
                 </div>
 
                 \${shouldShowMergeMode ? \`
@@ -734,29 +837,11 @@ function renderValueInput(item) {
                 </div>
                 \` : ''}
 
-                \${currentKey === 'PLATFORM_ORDER' ? \`
-                <label>已配置的源合并组 (点击添加)</label>
-                <div class="form-help">来自 MERGE_SOURCE_PAIRS，点击添加后可拖动排序，保存后生效。</div>
-                <div class="available-tags" id="configured-merge-tags">
-                    \${configuredMergePlatforms.map(group => \`
-                        <div class="available-tag" data-value="\${group}" onclick="addSelectedTag(this)">\${group}</div>
-                    \`).join('')}
-                </div>
-                \${configuredMergePlatforms.length ? \`
-                    <button type="button" class="btn btn-secondary" onclick="useConfiguredMergeOrder()">使用合并组顺序</button>
-                \` : '<div class="form-help">尚未配置源合并组，可先保存 MERGE_SOURCE_PAIRS。</div>'}
-                \` : ''}
+                \${isPlatformGroupKey ? renderGroupOrderSectionHtml(configuredMergePlatforms) : ''}
 
                 <label>可选项 (点击添加)</label>
                 <div class="available-tags" id="available-tags">
-                    \${options.map(opt => {
-                        return \`
-                            <div class="available-tag"
-                                 data-value="\${opt}" onclick="addSelectedTag(this)">
-                                \${opt}
-                            </div>
-                        \`;
-                    }).join('')}
+                    \${renderAvailableTagsHtml(options, isPlatformGroupKey)}
                 </div>
             </div>
 
@@ -764,7 +849,7 @@ function renderValueInput(item) {
 
         // 设置拖动事件
         // 立即执行一次状态检查，确保已选项变灰
-        setTimeout(updateTagStates, 0);
+        setTimeout(function() { updateTagStates(); updateAutoPreviewBox(); }, 0);
         setupDragAndDrop();
 
     } else if (type === 'map') {
@@ -1666,7 +1751,7 @@ function updateTagStates() {
 
     const currentKey = editingKeyName;
     const isMergeSourcePairs = currentKey === 'MERGE_SOURCE_PAIRS';
-    const preventDuplicateSources = currentKey === 'SOURCE_ORDER' || currentKey === 'PLATFORM_ORDER';
+    const preventDuplicateSources = currentKey === 'SOURCE_ORDER' || currentKey === 'PLATFORM_ORDER' || currentKey === 'ANIME_PLATFORM_ORDER';
     // 1. 获取当前暂存区中的Token (防止同组内重复)
     const stagingTokens = new Set(stagingTags);
 
@@ -1675,7 +1760,7 @@ function updateTagStates() {
     // PLATFORM_ORDER 的已选项可能是 youku&tencent，需要将组合拆开后再判断源是否已添加。
     const selectedSourceTokens = new Set(
         selectedTagElements.flatMap(element =>
-            String(element.dataset.value || '').split('&').map(value => value.trim()).filter(Boolean)
+            String(element.dataset.value || '').split('&').map(value => value.trim()).filter(v => v && v.toLowerCase() !== 'auto')
         )
     );
 
@@ -1694,10 +1779,11 @@ function updateTagStates() {
         } else {
             // [普通模式逻辑]
             // 排序配置按组成源判断，其他多选配置保持完整值精准匹配。
+            const isAutoActive = preventDuplicateSources && selectedTagElements.some(el => String(el.dataset.value || '').trim().toLowerCase() === 'auto');
             const isAlreadySelected = preventDuplicateSources
-                ? (value.includes('&')
+                ? (!isAutoActive && (value.includes('&')
                     ? selectedTagElements.some(el => el.dataset.value === value)
-                    : selectedSourceTokens.has(value))
+                    : selectedSourceTokens.has(value)))
                 : selectedTagElements.some(el => el.dataset.value === value);
             if (isAlreadySelected) {
                 shouldDisable = true;
@@ -1734,21 +1820,21 @@ function addSelectedTag(element) {
 
     const container = document.getElementById('selected-tags');
 
+    var groupKeyActive = editingKeyName === 'PLATFORM_ORDER' || editingKeyName === 'ANIME_PLATFORM_ORDER';
+    if (groupKeyActive && value !== 'auto') {
+        Array.from(container.querySelectorAll('.selected-tag')).forEach(function(el) {
+            if (String(el.dataset.value || '').trim().toLowerCase() === 'auto') el.remove();
+        });
+    }
+
     // 移除empty类
     container.classList.remove('empty');
 
     // 创建新标签
-    const tag = document.createElement('div');
-    tag.className = 'selected-tag';
-    tag.draggable = true;
-    tag.dataset.value = value;
-    tag.innerHTML = \`
-        <span class="tag-text">\${value}</span>
-        <button type="button" class="remove-btn" onclick="removeSelectedTag(this)">×</button>
-    \`;
+    container.insertAdjacentHTML('beforeend', renderSelectedGroupTag(value));
 
-    container.appendChild(tag);
     updateTagStates(); // 立即更新状态
+    updateAutoPreviewBox();
     setupDragAndDrop();
 }
 
@@ -1763,6 +1849,7 @@ function removeSelectedTag(button) {
     }
 
     updateTagStates(); // 移除后立即释放状态
+    updateAutoPreviewBox();
     setupDragAndDrop();
 }
 
@@ -2516,15 +2603,27 @@ async function shareLocalMappings(button) {
     finally { button.disabled = false; button.innerHTML = original; }
 }
 
+function renderPlatformOrderSummary(item) {
+    var raw = typeof item.value === "string" ? item.value : String(item.value || "");
+    var isAuto = !raw.trim() || raw.trim().toLowerCase() === "auto";
+    if (isAuto) {
+        var autoGroups = computeInheritedPlatformGroups();
+        return '<div class="env-auto-value"><span class="env-auto-pill">auto · 自动继承合并组</span></div>' +
+            '<div class="text-gray font-size-12">实际执行顺序（跟随 MERGE_SOURCE_PAIRS + SOURCE_ORDER）：</div>' +
+            platformGroupsFlowHtml(autoGroups);
+    }
+    var groups = raw.split(",").map(function(g) { return g.trim(); }).filter(Boolean);
+    return '<div class="text-dark-gray" style="font-weight:600">' + escapeHtml(raw) + '</div>' + platformGroupsFlowHtml(groups);
+}
+
 function renderEnvItem(item, category, originalIndex) {
     const typeLabel = getEnvTypeLabel(item.type);
     const badgeClass = item.type === 'multi-select' ? 'multi' : '';
-
     return \`
         <div class="env-item\${item.key === 'BLOCKED_WORDS' ? ' env-item-blocked-words' : ''}">
             <div class="env-info">
                 <strong>\${escapeHtml(item.key)}<span class="value-type-badge \${badgeClass}">\${typeLabel}</span></strong>
-                \${item.key === 'BLOCKED_WORDS' ? renderBlockedWordSummary(item.value) : '<div class="text-dark-gray">' + escapeHtml(item.value) + '</div>'}
+                \${item.key === 'BLOCKED_WORDS' ? renderBlockedWordSummary(item.value) : ((item.key === 'PLATFORM_ORDER' || item.key === 'ANIME_PLATFORM_ORDER') ? renderPlatformOrderSummary(item) : '<div class="text-dark-gray">' + escapeHtml(item.value) + '</div>')}
                 <div class="text-gray font-size-12 margin-top-3">\${escapeHtml(item.description || '无描述')}</div>
             </div>
             <div class="env-actions">

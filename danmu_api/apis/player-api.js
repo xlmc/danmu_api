@@ -2352,6 +2352,7 @@ async function matchAnimeWithTrace(url, req, clientIp) {
             const plan = buildTypePlatformPlan({
               ...cls,
               sourceOrder: globals.sourceOrderArr || [],
+              mergeSourcePairs: globals.mergeSourcePairs || [],
               platformOrderArr: globals.platformOrderArr || [null],
               animePlatformOrderRaw: globals.animePlatformOrder || '',
               nonAnimeExcludedRaw: globals.nonAnimeExcludedPlatforms || '',

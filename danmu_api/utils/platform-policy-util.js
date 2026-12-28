@@ -144,6 +144,7 @@ export function buildTypePlatformPlan({
   typeKind = 'unknown',
   typeSource = 'none',
   sourceOrder = [],
+  mergeSourcePairs = [],
   platformOrderArr = [null],
   animePlatformOrderRaw = '',
   nonAnimeExcludedRaw = '',
@@ -155,11 +156,27 @@ export function buildTypePlatformPlan({
   const base = { typeKind, typeSource, platformOrder: baseOrder, excludedSources: [], fallbackStages: [], applied: false };
 
   if (typeKind === 'anime') {
-    const animeGroups = parsePlatformGroups(animePlatformOrderRaw, allowed);
-    if (animeGroups.length) {
-      return { ...base, applied: true, platformOrder: [...animeGroups, null], reason: '动漫剧使用 ANIME_PLATFORM_ORDER 平台组' };
+    const animeRaw = String(animePlatformOrderRaw || '').trim();
+    if (animeRaw.toLowerCase() === 'auto' || !animeRaw) {
+      // 默认 / auto：直接继承 MERGE_SOURCE_PAIRS 合并组顺序 + SOURCE_ORDER 未入组合源，不拆开合并组。
+      const derived = deriveAutoPlatformGroups({
+        sourceOrder: sourceOrder || [],
+        mergeSourcePairs: mergeSourcePairs || [],
+        allowed: sourceOrder || []
+      });
+      const inheritedOrder = derived.length ? [...derived, null] : baseOrder;
+      return {
+        ...base,
+        applied: true,
+        platformOrder: inheritedOrder,
+        reason: animeRaw.toLowerCase() === 'auto' ? '动漫剧跟随合并组顺序（ANIME_PLATFORM_ORDER=auto）' : '动漫剧未单独设置顺序，继承合并组顺序'
+      };
     }
-    return { ...base, reason: '动漫剧跟随默认平台组（ANIME_PLATFORM_ORDER 为空）' };
+    const animeGroups = parsePlatformGroups(animeRaw, allowed);
+    if (animeGroups.length) {
+      return { ...base, applied: true, platformOrder: [...animeGroups, null], reason: '动漫剧使用 ANIME_PLATFORM_ORDER 自定义平台组' };
+    }
+    return { ...base, reason: '动漫剧跟随默认平台组' };
   }
 
   if (typeKind === 'non-anime') {

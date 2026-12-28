@@ -332,7 +332,8 @@ function dashRenderSources(stats) {
             badgeHtml = '<span class="hm-src-badge hm-badge-ok">正常</span>';
         }
         const name = DASH_PLATFORM_NAMES[k] || k;
-        html += '<div class="hm-source-card">' +
+        const cardStateClass = calls <= 0 ? 'is-muted' : (errors > 0 ? 'is-warn' : 'is-ok');
+        html += '<div class="hm-source-card ' + cardStateClass + '">' +
             '<div class="hm-source-head">' +
             '<div class="hm-source-name"><span>' + dashEsc(name) + '</span><span class="hm-source-key">' + dashEsc(k) + '</span></div>' +
             badgeHtml + '</div>' +

@@ -25,7 +25,7 @@ const PS_PLATFORM_NAME_MAP = (function () {
     return map;
 })();
 
-const PS_SAVE_RESTART_NOTE = '配置已保存，若当前部署方式下未立即生效可重启容器。';
+const PS_SAVE_RESTART_NOTE = '配置已保存并热更新生效，无需重启容器。';
 
 let psState = {
     loaded: false,
@@ -37,6 +37,7 @@ let psState = {
     autoMode: true,
     groups: [],
     customOrderGroups: [],
+    animeFollowMerge: true,
     animeGroups: [],
     nonAnimeExcluded: [],
     unknownMode: 'all',
@@ -279,7 +280,11 @@ function psBuildModelFromConfig(config) {
         });
     }
 
-    const animeGroups = psParseGroupsInput(psExtractConfigValue(config, 'ANIME_PLATFORM_ORDER'));
+    const animeRawVal = psExtractConfigValue(config, 'ANIME_PLATFORM_ORDER');
+    let animeRawStr = Array.isArray(animeRawVal) ? animeRawVal.join(',') : (animeRawVal == null ? '' : String(animeRawVal));
+    animeRawStr = animeRawStr.trim();
+    const animeFollowMerge = !animeRawStr || animeRawStr.toLowerCase() === 'auto';
+    const animeGroups = animeFollowMerge ? [] : psParseGroupsInput(animeRawStr);
     const nonAnimeExcluded = psParseListInput(psExtractConfigValue(config, 'NON_ANIME_EXCLUDED_PLATFORMS'));
     const unknownRaw = psExtractConfigValue(config, 'TYPE_PLATFORM_UNKNOWN_MODE');
     const unknownMode = String(unknownRaw || 'all').trim().toLowerCase() === 'two-stage' ? 'two-stage' : 'all';
@@ -296,6 +301,7 @@ function psBuildModelFromConfig(config) {
         autoMode: isAuto,
         groups: groups,
         customOrderGroups: customOrderGroups,
+        animeFollowMerge: animeFollowMerge,
         animeGroups: animeGroups,
         nonAnimeExcluded: nonAnimeExcluded,
         unknownMode: unknownMode,
@@ -314,6 +320,7 @@ function psApplyConfigScope(config, scope) {
         if (scope === 'all') psState.dirtyBase = false;
     }
     if (scope === 'all' || scope === 'type') {
+        psState.animeFollowMerge = m.animeFollowMerge;
         psState.animeGroups = m.animeGroups;
         psState.nonAnimeExcluded = m.nonAnimeExcluded;
         psState.unknownMode = m.unknownMode;
@@ -361,7 +368,8 @@ function psSerializeBase() {
 }
 
 function psSerializeAnimeGroups() {
-    return psCleanGroupList(psState.animeGroups, null).map(function (g) { return g.join('&'); }).join(',');
+    if (psState.animeFollowMerge) return 'auto';
+    return psCleanGroupList(psState.animeGroups, null).map(function (g) { return g.join('&'); }).join(',') || 'auto';
 }
 
 function psSerializeNonAnime() {
@@ -485,16 +493,19 @@ async function psSaveOneEnvKey(key, value) {
 function psRenderSaveProgress(containerId, items) {
     const el = document.getElementById(containerId);
     if (!el) return;
+    if (!items || !items.length) { el.hidden = true; el.innerHTML = ''; return; }
     el.hidden = false;
     let html = '';
     items.forEach(function (it) {
         const cls = it.status === 'ok' ? 'is-ok' : (it.status === 'fail' ? 'is-fail' : (it.status === 'running' ? 'is-running' : ''));
-        const statusText = it.status === 'ok' ? '✔ 成功' : (it.status === 'fail' ? '✖ 失败' : (it.status === 'running' ? '保存中…' : '等待中'));
+        const statusText = it.status === 'ok' ? '已保存' : (it.status === 'fail' ? '失败' : (it.status === 'running' ? '保存中…' : '等待'));
+        let valText = String(it.displayValue != null ? it.displayValue : it.value || '');
+        if (valText.length > 42) valText = valText.slice(0, 42) + '…';
         html += '<div class="ps-save-item ' + cls + '">' +
             '<span class="ps-save-status">' + statusText + '</span>' +
-            '<code>' + psEsc(it.key) + '</code>' +
-            '<span>值：' + psEsc(it.displayValue != null ? it.displayValue : it.value) + '</span>' +
-            (it.message ? '<span style="flex-basis:100%;color:var(--theme-muted);">返回：' + psEsc(it.message) + '</span>' : '') +
+            '<span class="ps-save-item-label">' + psEsc(it.label || it.key) + '</span>' +
+            '<span class="ps-save-item-val">' + psEsc(valText) + '</span>' +
+            (it.status === 'fail' && it.message ? '<span class="ps-save-item-err">' + psEsc(it.message) + '</span>' : '') +
             '</div>';
     });
     el.innerHTML = html;
@@ -543,104 +554,109 @@ async function psAfterSaveSync(scope, allOk) {
     }
 }
 
-async function psSavePlatformSettings() {
-    if (psState.savingBase) return;
-    const s = psSerializeBase();
-    if (!s.sourceOrderList.length) {
-        psToast('保存失败：SOURCE_ORDER 不能为空，请至少启用一个平台！', 'error');
-        if (typeof customAlert === 'function') customAlert('请至少启用一个平台后再保存（SOURCE_ORDER 不能为空）。', '无法保存平台设置');
-        return;
-    }
-    psState.savingBase = true;
-    psSetBtnLoading('ps-save-platform-btn', true, '正在逐项保存平台设置…', '保存平台设置');
-    const items = [
-        { key: 'SOURCE_ORDER', value: s.sourceOrder, displayValue: s.sourceOrder, status: 'pending', message: '' },
-        { key: 'MERGE_SOURCE_PAIRS', value: s.mergePairs, displayValue: s.mergePairs || '（空）', status: 'pending', message: '' },
-        { key: 'PLATFORM_ORDER', value: s.platformOrder, displayValue: s.platformOrder, status: 'pending', message: '' }
+function psCollectBaseItems(s) {
+    return [
+        { key: 'SOURCE_ORDER', label: '启用平台与顺序', value: s.sourceOrder, displayValue: s.sourceOrder, status: 'pending', message: '' },
+        { key: 'MERGE_SOURCE_PAIRS', label: '合并弹幕组', value: s.mergePairs, displayValue: s.mergePairs || '（不合并）', status: 'pending', message: '' },
+        { key: 'PLATFORM_ORDER', label: '匹配搜索顺序', value: s.platformOrder, displayValue: s.platformOrder, status: 'pending', message: '' }
     ];
-    psRenderSaveProgress('ps-save-progress', items);
-    const resBox = document.getElementById('ps-save-result');
-    if (resBox) resBox.hidden = true;
-
-    for (let i = 0; i < items.length; i++) {
-        items[i].status = 'running';
-        psRenderSaveProgress('ps-save-progress', items);
-        const r = await psSaveOneEnvKey(items[i].key, items[i].value);
-        items[i].status = r.ok ? 'ok' : 'fail';
-        items[i].message = r.message;
-        psRenderSaveProgress('ps-save-progress', items);
-    }
-
-    const okItems = items.filter(function (i) { return i.status === 'ok'; });
-    const failItems = items.filter(function (i) { return i.status === 'fail'; });
-    const allOk = failItems.length === 0;
-    psShowSaveResult('ps-save-result', allOk, okItems.map(function (i) { return i.key; }), failItems.map(function (i) { return i.key; }));
-
-    await psAfterSaveSync('base', allOk);
-    psState.savingBase = false;
-    psSetBtnLoading('ps-save-platform-btn', false, '', '保存平台设置');
-
-    psToast(allOk ? '平台基础设置保存成功（3/3）' : ('部分保存失败：' + failItems.map(function (i) { return i.key; }).join('、')), allOk ? 'success' : 'error');
-    if (typeof customAlert === 'function') {
-        customAlert((allOk ? '平台基础设置保存成功！' : '部分平台配置保存失败，请查看页面保存明细。') + ' ' + PS_SAVE_RESTART_NOTE, allOk ? '平台设置保存完成' : '保存结果提醒');
-    }
 }
 
-async function psSaveTypeSettings() {
-    if (psState.savingType) return;
+function psValidateTypeParams() {
     const cacheNum = Number(String(psState.cacheMinutes).trim());
     if (!isFinite(cacheNum) || cacheNum < 1 || cacheNum > 120 || Math.floor(cacheNum) !== cacheNum) {
-        psToast('弹幕缓存分钟数需为 1~120 的整数', 'error');
-        if (typeof customAlert === 'function') customAlert('COMMENT_CACHE_MINUTES（弹幕缓存分钟数）需为 1~120 的整数，建议 10~30。', '参数不合法');
-        return;
+        psToast('弹幕缓存时间需为 1~120 的整数分钟', 'error');
+        return null;
     }
     const hgNum = Number(String(psState.hgConcurrency).trim());
     if (!isFinite(hgNum) || hgNum < 1 || hgNum > 16 || Math.floor(hgNum) !== hgNum) {
         psToast('红果弹幕并发数需为 1~16 的整数', 'error');
-        if (typeof customAlert === 'function') customAlert('HONGGUO_COMMENT_CONCURRENCY（红果全集弹幕并发数）需为 1~16 的整数。', '参数不合法');
-        return;
+        return null;
     }
-    if (cacheNum < 3) {
-        psToast('提示：弹幕缓存仅 ' + cacheNum + ' 分钟偏短，建议设置为 10~30 分钟以减少回源', 'warn');
-    }
+    return { cacheNum: cacheNum, hgNum: hgNum };
+}
 
-    psState.savingType = true;
-    psSetBtnLoading('ps-save-type-btn', true, '正在逐项保存类型与提速设置…', '保存类型与提速设置');
+function psCollectTypeItems(validNums) {
     const animeVal = psSerializeAnimeGroups();
     const nonAnimeVal = psSerializeNonAnime();
-    const items = [
-        { key: 'ANIME_PLATFORM_ORDER', value: animeVal, displayValue: animeVal || '（空：跟随默认）', status: 'pending', message: '' },
-        { key: 'NON_ANIME_EXCLUDED_PLATFORMS', value: nonAnimeVal, displayValue: nonAnimeVal || '（空：不排除）', status: 'pending', message: '' },
-        { key: 'TYPE_PLATFORM_UNKNOWN_MODE', value: psState.unknownMode, displayValue: psState.unknownMode, status: 'pending', message: '' },
-        { key: 'COMMENT_CACHE_MINUTES', value: String(cacheNum), displayValue: String(cacheNum), status: 'pending', message: '' },
-        { key: 'HONGGUO_COMMENT_CONCURRENCY', value: String(hgNum), displayValue: String(hgNum), status: 'pending', message: '' }
+    return [
+        { key: 'ANIME_PLATFORM_ORDER', label: '动漫搜索顺序', value: animeVal, displayValue: animeVal === 'auto' ? '跟随合并组 (auto)' : animeVal, status: 'pending', message: '' },
+        { key: 'NON_ANIME_EXCLUDED_PLATFORMS', label: '普通剧排除平台', value: nonAnimeVal, displayValue: nonAnimeVal || '（不排除）', status: 'pending', message: '' },
+        { key: 'TYPE_PLATFORM_UNKNOWN_MODE', label: '未知类型处理', value: psState.unknownMode, displayValue: psState.unknownMode === 'two-stage' ? '先主源再补动漫' : '全部一起搜', status: 'pending', message: '' },
+        { key: 'COMMENT_CACHE_MINUTES', label: '弹幕缓存分钟', value: String(validNums.cacheNum), displayValue: validNums.cacheNum + ' 分钟', status: 'pending', message: '' },
+        { key: 'HONGGUO_COMMENT_CONCURRENCY', label: '红果弹幕并发', value: String(validNums.hgNum), displayValue: String(validNums.hgNum), status: 'pending', message: '' }
     ];
-    psRenderSaveProgress('ps-type-save-progress', items);
-    const resBox = document.getElementById('ps-type-save-result');
+}
+
+async function psRunSaveItems(items, opts) {
+    if (psState.savingBase || psState.savingType) return;
+    psState.savingBase = true;
+    psState.savingType = true;
+    psSetBtnLoading(opts.btnId, true, '正在保存设置…', opts.btnNormal);
+    psRenderSaveProgress(opts.progressId, items);
+    const resBox = document.getElementById(opts.resultId);
     if (resBox) resBox.hidden = true;
 
     for (let i = 0; i < items.length; i++) {
         items[i].status = 'running';
-        psRenderSaveProgress('ps-type-save-progress', items);
+        psRenderSaveProgress(opts.progressId, items);
         const r = await psSaveOneEnvKey(items[i].key, items[i].value);
         items[i].status = r.ok ? 'ok' : 'fail';
         items[i].message = r.message;
-        psRenderSaveProgress('ps-type-save-progress', items);
+        psRenderSaveProgress(opts.progressId, items);
     }
 
     const okItems = items.filter(function (i) { return i.status === 'ok'; });
     const failItems = items.filter(function (i) { return i.status === 'fail'; });
     const allOk = failItems.length === 0;
-    psShowSaveResult('ps-type-save-result', allOk, okItems.map(function (i) { return i.key; }), failItems.map(function (i) { return i.key; }));
-
-    await psAfterSaveSync('type', allOk);
-    psState.savingType = false;
-    psSetBtnLoading('ps-save-type-btn', false, '', '保存类型与提速设置');
-
-    psToast(allOk ? '类型与提速设置保存成功（5/5）' : ('部分保存失败：' + failItems.map(function (i) { return i.key; }).join('、')), allOk ? 'success' : 'error');
-    if (typeof customAlert === 'function') {
-        customAlert((allOk ? '类型与提速设置保存成功！' : '部分配置保存失败，请查看页面明细。') + ' ' + PS_SAVE_RESTART_NOTE, allOk ? '保存完成' : '保存结果提醒');
+    if (resBox) {
+        resBox.hidden = false;
+        resBox.className = 'hm-notice ' + (allOk ? 'hm-notice-ok' : 'hm-notice-error');
+        resBox.textContent = allOk
+            ? '全部保存成功（' + okItems.length + ' 项）！平台策略已立即生效，无需重启容器。'
+            : ('有 ' + failItems.length + ' 项保存失败：' + failItems.map(function (i) { return i.label; }).join('、') + '。其余 ' + okItems.length + ' 项已保存。');
     }
+    await psAfterSaveSync(opts.scope, allOk);
+    psState.savingBase = false;
+    psState.savingType = false;
+    psSetBtnLoading(opts.btnId, false, '', opts.btnNormal);
+    psToast(allOk ? '平台策略已全部保存并生效' : ('部分设置保存失败（' + failItems.length + ' 项）'), allOk ? 'success' : 'error');
+}
+
+async function psSaveAllPlatformSettings() {
+    const s = psSerializeBase();
+    if (!s.sourceOrderList.length) {
+        psToast('请至少启用一个平台后再保存', 'error');
+        return;
+    }
+    const nums = psValidateTypeParams();
+    if (!nums) return;
+    const items = psCollectBaseItems(s).concat(psCollectTypeItems(nums));
+    await psRunSaveItems(items, {
+        btnId: 'ps-save-all-btn',
+        btnNormal: '保存全部平台策略',
+        progressId: 'ps-save-progress',
+        resultId: 'ps-save-result',
+        scope: 'all'
+    });
+}
+
+async function psSavePlatformSettings() {
+    const s = psSerializeBase();
+    if (!s.sourceOrderList.length) { psToast('请至少启用一个平台后再保存', 'error'); return; }
+    await psRunSaveItems(psCollectBaseItems(s), {
+        btnId: 'ps-save-all-btn', btnNormal: '保存全部平台策略',
+        progressId: 'ps-save-progress', resultId: 'ps-save-result', scope: 'base'
+    });
+}
+
+async function psSaveTypeSettings() {
+    const nums = psValidateTypeParams();
+    if (!nums) return;
+    await psRunSaveItems(psCollectTypeItems(nums), {
+        btnId: 'ps-save-all-btn', btnNormal: '保存全部平台策略',
+        progressId: 'ps-save-progress', resultId: 'ps-save-result', scope: 'type'
+    });
 }
 
 // ==================== 分组与类型操作 ====================
@@ -652,6 +668,8 @@ function psRenderDirtyBadges() {
     if (b) b.hidden = !psState.dirtyBase;
     const t = document.getElementById('ps-type-dirty-badge');
     if (t) t.hidden = !psState.dirtyType;
+    const banner = document.getElementById('ps-dirty-banner');
+    if (banner) banner.hidden = !(psState.dirtyBase || psState.dirtyType);
 }
 
 function psCleanEmptyGroups() {
@@ -797,7 +815,7 @@ function psMarkOrderKindDirty(kind) {
 }
 
 function psOrderRenderKind(kind) {
-    if (kind === 'anime') psRenderAnime(); else psRenderCustomOrder();
+    if (kind === 'anime') psRenderAll(); else psRenderCustomOrder();
 }
 
 function psOrderAddGroup(kind) {
@@ -881,24 +899,36 @@ function psSyncCustomFromBase() {
     psToast('已从当前基础分组的执行顺序生成自定义分组，可继续微调', 'success');
 }
 
+function psSetAnimeFollowMode(isFollow) {
+    psState.animeFollowMerge = !!isFollow;
+    if (!isFollow && (!psState.animeGroups || !psState.animeGroups.length)) {
+        const s = psSerializeBase();
+        psState.animeGroups = s.autoGroups.map(function (g) { return g.slice(); });
+    }
+    psMarkTypeDirty();
+    psRenderAll();
+}
+
 function psFillAnimeFromDefault() {
     const s = psSerializeBase();
+    psState.animeFollowMerge = false;
     psState.animeGroups = s.autoGroups.map(function (g) { return g.slice(); });
     psMarkTypeDirty();
-    psRenderAnime();
-    psToast('已填入当前自动匹配分组作为起点，可继续调整后保存', 'success');
+    psRenderAll();
+    psToast('已复制第 1 步分组作为自定义起点，可继续微调', 'success');
 }
 
 function psApplyAnimePreset(preset) {
     if (preset === 'reset') {
-        psState.animeGroups = [];
-        psToast('已设为「跟随默认」（ANIME_PLATFORM_ORDER 将清空）', 'success');
+        psState.animeFollowMerge = true;
+        psToast('已改为跟随第 1 步合并组顺序', 'success');
     } else if (preset === 'bili-baha') {
-        psState.animeGroups = [['bilibili', 'bahamut'], ['dongmanguo'], ['jcy']];
-        psToast('已填入「bili+baha 优先，动漫共和国/囧次元补刀」预设', 'success');
+        psState.animeFollowMerge = false;
+        psState.animeGroups = [['bilibili', 'bahamut'], ['dongmanguo', 'jcy']];
+        psToast('已填入预设：bili+baha 优先，动漫共和国/囧次元补刀', 'success');
     }
     psMarkTypeDirty();
-    psRenderAnime();
+    psRenderAll();
 }
 
 function psToggleNonAnime(key) {
@@ -1004,6 +1034,8 @@ function psHandleDelegatedClick(ev) {
     else if (act === 'non-anime-preset') psApplyNonAnimePreset(preset);
     else if (act === 'save-base') psSavePlatformSettings();
     else if (act === 'save-type') psSaveTypeSettings();
+    else if (act === 'save-all') psSaveAllPlatformSettings();
+    else if (act === 'anime-mode') psSetAnimeFollowMode(el.getAttribute('data-ps-mode') !== 'custom');
 }
 
 function psHandleDelegatedChange(ev) {
@@ -1101,6 +1133,20 @@ function psBindDelegatedEvents() {
 psBindDelegatedEvents();
 
 // ==================== 渲染 ====================
+function psRenderChainHtml(groups, emptyText) {
+    if (!groups || !groups.length) return '<span class="hm-note">' + psEsc(emptyText || '请先启用平台') + '</span>';
+    let html = '';
+    groups.forEach(function (g, idx) {
+        const arr = Array.isArray(g) ? g : String(g).split('&');
+        if (idx > 0) html += '<span class="ps-chain-arrow">→</span>';
+        html += '<span class="ps-chain-step ' + (arr.length > 1 ? 'is-concurrent' : 'is-single') + '">' +
+            '<span class="ps-chain-idx">' + (idx + 1) + '</span>' +
+            psEsc(arr.map(function (k) { return psPlatformLabel(k); }).join(' + ')) +
+            '</span>';
+    });
+    return html;
+}
+
 function psRenderModeControls() {
     const autoBtn = document.getElementById('ps-mode-auto-btn');
     const customBtn = document.getElementById('ps-mode-custom-btn');
@@ -1109,11 +1155,14 @@ function psRenderModeControls() {
     const desc = document.getElementById('ps-mode-desc');
     if (desc) {
         desc.textContent = psState.autoMode
-            ? 'auto 模式：PLATFORM_ORDER 固定保存为 auto。合并组按 MERGE_SOURCE_PAIRS 顺序先并发执行，未入合并组的启用平台再按 SOURCE_ORDER 顺序依次接在后面执行。'
-            : '自定义模式：下方独立的「自动匹配分组顺序」决定 PLATFORM_ORDER（组内 & 并发，组间顺序执行），SOURCE_ORDER 仍由基础分组的启用平台与顺序决定。';
+            ? '当前为跟随合并组 (auto)：合并组按上面的顺序先并发执行，没进合并组的启用平台排在后面。'
+            : '当前为「手动固定顺序」：搜索顺序不跟随合并组变化。如需改回自动跟随，请打开下方「高级设置」点「跟随合并组 (auto)」。';
+        desc.classList.toggle('is-warn', !psState.autoMode);
     }
     const customSection = document.getElementById('ps-custom-order-section');
     if (customSection) customSection.hidden = !!psState.autoMode;
+    const offNote = document.getElementById('ps-custom-order-off-note');
+    if (offNote) offNote.hidden = !psState.autoMode;
 }
 
 function psRenderGroupsOnly() {
@@ -1125,20 +1174,22 @@ function psRenderGroupsOnly() {
 
 function psRenderGroupPill(key, memberIdx, groupLen, gi) {
     const label = psPlatformLabel(key);
-    const isPrimary = memberIdx === 0;
-    return '<div class="ps-pill" draggable="true" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '">' +
-        (isPrimary && groupLen > 1 ? '<span class="ps-primary-badge">主源</span>' : '') +
+    const isPrimary = memberIdx === 0 && groupLen > 1;
+    return '<div class="ps-pill ' + (isPrimary ? 'is-primary' : '') + '" draggable="true" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '">' +
+        (isPrimary ? '<span class="ps-primary-badge">主源</span>' : '') +
         '<span class="ps-pill-name">' + psEsc(label) + '</span>' +
         '<span class="ps-pill-key">' + psEsc(key) + '</span>' +
-        '<button type="button" class="ps-pill-btn" title="组内左移" data-ps-act="move-platform-left" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '"' + (memberIdx === 0 ? ' disabled' : '') + '>' + psIcon('chevron-left') + '</button>' +
-        '<button type="button" class="ps-pill-btn" title="组内右移" data-ps-act="move-platform-right" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '"' + (memberIdx === groupLen - 1 ? ' disabled' : '') + '>' + psIcon('chevron-right') + '</button>' +
-        '<select class="ps-pill-select" title="移动到其他组或移出" aria-label="移动平台分组" data-ps-change="pill-move" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '">' +
-        '<option value="">移至…</option>' +
-        (gi > 0 ? '<option value="' + (gi - 1) + '">上一组（第' + gi + '组）</option>' : '') +
-        (gi < psState.groups.length - 1 ? '<option value="' + (gi + 1) + '">下一组（第' + (gi + 2) + '组）</option>' : '') +
-        '<option value="pool">移出分组（停用）</option>' +
+        '<div class="ps-pill-btns">' +
+        '<button type="button" class="ps-pill-btn" title="组内往前挪" data-ps-act="move-platform-left" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '"' + (memberIdx === 0 ? ' disabled' : '') + '>' + psIcon('chevron-left') + '</button>' +
+        '<button type="button" class="ps-pill-btn" title="组内往后挪" data-ps-act="move-platform-right" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '"' + (memberIdx === groupLen - 1 ? ' disabled' : '') + '>' + psIcon('chevron-right') + '</button>' +
+        '</div>' +
+        '<select class="ps-pill-select" title="移到其他组" aria-label="移动平台分组" data-ps-change="pill-move" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '">' +
+        '<option value="">换组…</option>' +
+        (gi > 0 ? '<option value="' + (gi - 1) + '">移到上一组</option>' : '') +
+        (gi < psState.groups.length - 1 ? '<option value="' + (gi + 1) + '">移到下一组</option>' : '') +
+        '<option value="pool">停用（移到未启用）</option>' +
         '</select>' +
-        '<button type="button" class="ps-pill-btn" title="移出分组（停用）" data-ps-act="remove-platform" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '">' + psIcon('x') + '</button>' +
+        '<button type="button" class="ps-pill-btn ps-pill-remove" title="停用该平台（移到未启用）" data-ps-act="remove-platform" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '">' + psIcon('x') + '</button>' +
         '</div>';
 }
 
@@ -1146,40 +1197,36 @@ function psRenderGroupsList() {
     const box = document.getElementById('ps-groups-list');
     if (!box) return;
     if (!psState.groups.length) {
-        box.innerHTML = '<div class="hm-note" style="padding:14px;border:1px dashed var(--theme-border);border-radius:12px;">暂无启用的基础分组，请点击下方「新建分组」或从「未启用平台」池加回平台。</div>';
+        box.innerHTML = '<div class="ps-empty-groups">暂无启用的分组，请点下方「添加一组」，或从底部未启用平台池点「启用」。</div>';
         return;
     }
     let html = '';
     psState.groups.forEach(function (g, gi) {
         const len = g.platforms.length;
-        const mergeChecked = g.merge && len > 1 ? ' checked' : '';
-        const stateDesc = g.merge && len > 1 ? '组内并发合并' : (len > 1 ? '不合并（按组内顺序逐个执行）' : '独立平台组');
-        html += '<div class="ps-group-card" data-ps-drop-gi="' + gi + '">' +
+        const merging = !!(g.merge && len > 1);
+        const stateDesc = merging
+            ? '这 ' + len + ' 个平台一起搜，弹幕合并（第 1 个主源优先）'
+            : (len > 1 ? '这 ' + len + ' 个平台一起搜，弹幕分开不合并' : '单独搜索这个平台');
+        html += '<div class="ps-group-card ' + (merging ? 'is-merged' : 'is-independent') + '" data-ps-drop-gi="' + gi + '">' +
             '<div class="ps-group-head">' +
             '<div class="ps-group-title">' +
-            '<span class="ps-group-num">第 ' + (gi + 1) + ' 组</span>' +
-            '<span class="hm-note">' + stateDesc + '</span>' +
+            '<span class="ps-group-num-badge">' + (gi + 1) + '</span>' +
+            '<span class="ps-group-desc-text">' + psEsc(stateDesc) + '</span>' +
             '</div>' +
             '<div class="ps-group-tools">' +
-            '<label class="ps-merge-label" title="开启后该组写入 MERGE_SOURCE_PAIRS（组内平台并发请求并合并弹幕）；关闭则保留平台位置但不写合并组">' +
-            '<input type="checkbox" data-ps-change="merge" data-ps-gi="' + gi + '"' + mergeChecked + (len < 2 ? ' disabled' : '') + '> 合并' +
-            '</label>' +
-            '<button type="button" class="ps-icon-btn" title="整组上移" data-ps-act="move-group-up" data-ps-gi="' + gi + '"' + (gi === 0 ? ' disabled' : '') + '>' + psIcon('chevron-up') + '</button>' +
-            '<button type="button" class="ps-icon-btn" title="整组下移" data-ps-act="move-group-down" data-ps-gi="' + gi + '"' + (gi === psState.groups.length - 1 ? ' disabled' : '') + '>' + psIcon('chevron-down') + '</button>' +
-            '<button type="button" class="ps-icon-btn danger" title="删除该组（组内平台移至未启用池）" data-ps-act="remove-group" data-ps-gi="' + gi + '">' + psIcon('trash-2') + '</button>' +
+            '<label class="ps-merge-switch ' + (merging ? 'is-checked' : '') + '" title="勾上后这一组平台并发请求并合并弹幕">' +
+            '<input type="checkbox" data-ps-change="merge" data-ps-gi="' + gi + '"' + (merging ? ' checked' : '') + (len < 2 ? ' disabled' : '') + '>' +
+            '<span>合并弹幕</span></label>' +
+            '<button type="button" class="ps-tool-btn" data-ps-act="move-group-up" data-ps-gi="' + gi + '"' + (gi === 0 ? ' disabled' : '') + '>↑ 上移</button>' +
+            '<button type="button" class="ps-tool-btn" data-ps-act="move-group-down" data-ps-gi="' + gi + '"' + (gi === psState.groups.length - 1 ? ' disabled' : '') + '>↓ 下移</button>' +
+            '<button type="button" class="ps-tool-btn ps-tool-danger" title="删除这一组（组内平台移到未启用）" data-ps-act="remove-group" data-ps-gi="' + gi + '">删除</button>' +
             '</div></div>' +
             '<div class="ps-group-members">';
-        if (!len) {
-            html += '<span class="ps-group-empty-tip">空分组：请从下方添加平台，保存时将自动清理</span>';
-        } else {
-            g.platforms.forEach(function (key, mi) {
-                html += psRenderGroupPill(key, mi, len, gi);
-            });
-        }
+        if (!len) html += '<span class="ps-group-empty-tip">空分组：请从下方下拉框选平台加入</span>';
+        else g.platforms.forEach(function (key, mi) { html += psRenderGroupPill(key, mi, len, gi); });
         html += '</div><div class="ps-group-add-row">' +
-            '<span class="hm-note">添加/移入平台：</span>' +
             '<select class="ps-mini-select" data-ps-change="pill-add" data-ps-gi="' + gi + '">' +
-            '<option value="">选择平台加入本组…</option>';
+            '<option value="">+ 添加平台到这一组…</option>';
         PS_ALL_PLATFORMS.forEach(function (p) {
             html += '<option value="' + psEsc(p.key) + '">' + psEsc(p.name) + ' (' + psEsc(p.key) + ')</option>';
         });
@@ -1190,34 +1237,20 @@ function psRenderGroupsList() {
 
 function psRenderPool() {
     const box = document.getElementById('ps-disabled-pool');
-    const sel = document.getElementById('ps-pool-target-group');
     const countEl = document.getElementById('ps-pool-count');
     const enabledSet = {};
     psState.groups.forEach(function (g) { g.platforms.forEach(function (k) { enabledSet[k] = true; }); });
     const pool = PS_ALL_PLATFORMS.filter(function (p) { return !enabledSet[p.key]; });
     if (countEl) countEl.textContent = String(pool.length);
-
-    if (sel) {
-        const cur = sel.value || 'new';
-        let opts = '<option value="new">作为独立新分组加到最后</option>';
-        psState.groups.forEach(function (g, gi) {
-            opts += '<option value="' + gi + '">加入第 ' + (gi + 1) + ' 组</option>';
-        });
-        sel.innerHTML = opts;
-        sel.value = (cur === 'new' || (parseInt(cur, 10) >= 0 && parseInt(cur, 10) < psState.groups.length)) ? cur : 'new';
-    }
-
     if (!box) return;
     if (!pool.length) {
-        box.innerHTML = '<span class="hm-note">全部 14 个内置平台均已启用。从上方组内点 × 或「移出分组」后可在此一键加回。</span>';
+        box.innerHTML = '<span class="hm-note">14 个内置平台已全部启用。</span>';
         return;
     }
     let html = '';
     pool.forEach(function (p) {
-        html += '<span class="ps-pool-chip">' +
-            '<span>' + psEsc(p.name) + '</span><span class="hm-note">' + psEsc(p.key) + '</span>' +
-            '<button type="button" class="ps-add-chip-btn" data-ps-act="enable-pool" data-ps-key="' + psEsc(p.key) + '">' + psIcon('plus') + ' 启用</button>' +
-            '</span>';
+        html += '<button type="button" class="ps-pool-chip-btn" data-ps-act="enable-pool" data-ps-key="' + psEsc(p.key) + '" title="启用 ' + psEsc(p.name) + '">' +
+            '+ ' + psEsc(p.name) + '</button>';
     });
     box.innerHTML = html;
 }
@@ -1226,62 +1259,52 @@ function psRenderOrderPreview() {
     const s = psSerializeBase();
     const chainEl = document.getElementById('ps-order-preview');
     const groupsToShow = psState.autoMode ? s.autoGroups : s.customClean;
-    if (chainEl) {
-        if (!groupsToShow.length) {
-            chainEl.innerHTML = '<span class="hm-note">暂无可执行分组（请先启用平台）</span>';
-        } else {
-            let html = '';
-            groupsToShow.forEach(function (g, idx) {
-                if (idx > 0) html += '<span class="ps-chain-arrow" title="上一组未命中后按顺序继续">→</span>';
-                html += '<span class="ps-chain-step ' + (g.length > 1 ? 'is-concurrent' : '') + '" title="' + (g.length > 1 ? '组内并发请求' : '单源请求') + '">' +
-                    psEsc(g.map(function (k) { return psPlatformLabel(k); }).join(' + ')) +
-                    '</span>';
-            });
-            chainEl.innerHTML = html;
-        }
-    }
+    if (chainEl) chainEl.innerHTML = psRenderChainHtml(groupsToShow, '暂无可执行分组（请先启用平台）');
+    const hint = document.getElementById('ps-auto-preview-hint');
+    if (hint) hint.textContent = psState.autoMode ? '（auto：自动继承下面的合并组顺序）' : '（当前为手动固定顺序）';
     const poEl = document.getElementById('ps-platform-order-code');
     if (poEl) poEl.textContent = s.platformOrder;
     const soEl = document.getElementById('ps-source-order-code');
     if (soEl) soEl.textContent = s.sourceOrder || '（空）';
     const mpEl = document.getElementById('ps-merge-pairs-code');
     if (mpEl) mpEl.textContent = s.mergePairs || '（空：不合并任何组）';
+    const animePreview = document.getElementById('ps-anime-preview');
+    if (animePreview) animePreview.innerHTML = psRenderChainHtml(s.autoGroups, '请先启用平台');
 }
 
 function psRenderOrderGroupCard(kind, g, gi, total) {
     const len = g.length;
-    let html = '<div class="ps-group-card is-compact"><div class="ps-group-head">' +
-        '<div class="ps-group-title"><span class="ps-group-num">' + (gi + 1) + '</span><span class="hm-note">' +
-        (len > 1 ? '组内 & 并发' : '单源顺序执行') + '</span></div>' +
+    let html = '<div class="ps-group-card is-independent is-compact"><div class="ps-group-head">' +
+        '<div class="ps-group-title"><span class="ps-group-num-badge">' + (gi + 1) + '</span><span class="ps-group-desc-text">' +
+        (len > 1 ? '这 ' + len + ' 个平台一起搜' : '单独搜索') + '</span></div>' +
         '<div class="ps-group-tools">' +
-        '<button type="button" class="ps-icon-btn" title="上移本组" data-ps-act="order-move-group-up" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '"' + (gi === 0 ? ' disabled' : '') + '>' + psIcon('chevron-up') + '</button>' +
-        '<button type="button" class="ps-icon-btn" title="下移本组" data-ps-act="order-move-group-down" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '"' + (gi === total - 1 ? ' disabled' : '') + '>' + psIcon('chevron-down') + '</button>' +
-        '<button type="button" class="ps-icon-btn danger" title="删除此分组（不影响平台是否启用）" data-ps-act="order-remove-group" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '">' + psIcon('trash-2') + '</button>' +
+        '<button type="button" class="ps-tool-btn" data-ps-act="order-move-group-up" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '"' + (gi === 0 ? ' disabled' : '') + '>↑ 上移</button>' +
+        '<button type="button" class="ps-tool-btn" data-ps-act="order-move-group-down" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '"' + (gi === total - 1 ? ' disabled' : '') + '>↓ 下移</button>' +
+        '<button type="button" class="ps-tool-btn ps-tool-danger" data-ps-act="order-remove-group" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '">删除</button>' +
         '</div></div><div class="ps-group-members">';
-    if (!len) {
-        html += '<span class="ps-group-empty-tip">空组将在保存时自动清理</span>';
-    } else {
+    if (!len) html += '<span class="ps-group-empty-tip">空组将在保存时自动清理</span>';
+    else {
         g.forEach(function (key, mi) {
             const isMain = kind === 'anime' && mi === 0 && len > 1;
-            html += '<div class="ps-pill">' +
+            html += '<div class="ps-pill ' + (isMain ? 'is-primary' : '') + '">' +
                 (isMain ? '<span class="ps-primary-badge">优先</span>' : '') +
                 '<span class="ps-pill-name">' + psEsc(psPlatformLabel(key)) + '</span>' +
-                '<span class="ps-pill-key">' + psEsc(key) + '</span>' +
+                '<div class="ps-pill-btns">' +
                 '<button type="button" class="ps-pill-btn" title="左移" data-ps-act="order-member-left" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '"' + (mi === 0 ? ' disabled' : '') + '>' + psIcon('chevron-left') + '</button>' +
                 '<button type="button" class="ps-pill-btn" title="右移" data-ps-act="order-member-right" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '"' + (mi === len - 1 ? ' disabled' : '') + '>' + psIcon('chevron-right') + '</button>' +
+                '</div>' +
                 '<select class="ps-pill-select" title="移到其它组" data-ps-change="order-move" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '">' +
-                '<option value="">移至…</option>' +
+                '<option value="">换组…</option>' +
                 (gi > 0 ? '<option value="' + (gi - 1) + '">上一组</option>' : '') +
                 (gi < total - 1 ? '<option value="' + (gi + 1) + '">下一组</option>' : '') +
                 '</select>' +
-                '<button type="button" class="ps-pill-btn" title="从本顺序组移除" data-ps-act="order-remove-member" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '">' + psIcon('x') + '</button>' +
+                '<button type="button" class="ps-pill-btn ps-pill-remove" title="移除" data-ps-act="order-remove-member" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '" data-ps-key="' + psEsc(key) + '">' + psIcon('x') + '</button>' +
                 '</div>';
         });
     }
     html += '</div><div class="ps-group-add-row">' +
-        '<span class="hm-note">加入平台：</span>' +
         '<select class="ps-mini-select" data-ps-change="order-add" data-ps-kind="' + kind + '" data-ps-gi="' + gi + '">' +
-        '<option value="">选择平台加入本组…</option>';
+        '<option value="">+ 添加平台到本组…</option>';
     PS_ALL_PLATFORMS.forEach(function (p) {
         html += '<option value="' + psEsc(p.key) + '">' + psEsc(p.name) + ' (' + psEsc(p.key) + ')</option>';
     });
@@ -1293,7 +1316,7 @@ function psRenderCustomOrder() {
     const box = document.getElementById('ps-custom-order-list');
     if (!box) return;
     if (!psState.customOrderGroups.length) {
-        box.innerHTML = '<div class="hm-note" style="padding:10px;">暂无自定义顺序组，点击下方「新建匹配组」或「从当前基础分组同步」。</div>';
+        box.innerHTML = '<div class="hm-note" style="padding:10px;">暂无自定义顺序组，可点「从第 1 步分组同步」生成。</div>';
         return;
     }
     let html = '';
@@ -1304,45 +1327,46 @@ function psRenderCustomOrder() {
 }
 
 function psRenderAnime() {
+    const follow = !!psState.animeFollowMerge;
     const tag = document.getElementById('ps-anime-status-tag');
-    const note = document.getElementById('ps-anime-default-note');
+    const followBtn = document.getElementById('ps-anime-follow-btn');
+    const customBtn = document.getElementById('ps-anime-custom-btn');
+    const inheritBox = document.getElementById('ps-anime-inherit-box');
+    const customBox = document.getElementById('ps-anime-custom-box');
     const box = document.getElementById('ps-anime-groups');
     const code = document.getElementById('ps-anime-code');
-    const clean = psCleanGroupList(psState.animeGroups, null);
-    const isEmpty = clean.length === 0;
-    if (tag) tag.textContent = isEmpty ? '当前跟随默认自动匹配分组' : '自定义动漫分组顺序';
-    if (note) note.hidden = !isEmpty;
-    if (code) code.textContent = psSerializeAnimeGroups() || '（留空：跟随默认）';
+    if (followBtn) followBtn.classList.toggle('is-active', follow);
+    if (customBtn) customBtn.classList.toggle('is-active', !follow);
+    if (inheritBox) inheritBox.hidden = !follow;
+    if (customBox) customBox.hidden = follow;
+    if (tag) tag.textContent = follow ? '跟随合并组' : '自定义动漫顺序';
+    if (code) code.textContent = psSerializeAnimeGroups();
     if (!box) return;
-    if (isEmpty) {
-        box.hidden = true;
+    if (follow || !psState.animeGroups.length) {
         box.innerHTML = '';
         return;
     }
-    box.hidden = false;
+    const clean = psCleanGroupList(psState.animeGroups, null);
     let html = '';
-    clean.forEach(function (g, gi) {
-        html += psRenderOrderGroupCard('anime', g, gi, clean.length);
-    });
+    clean.forEach(function (g, gi) { html += psRenderOrderGroupCard('anime', g, gi, clean.length); });
     box.innerHTML = html;
 }
 
 function psRenderNonAnime() {
     const box = document.getElementById('ps-non-anime-chips');
     const code = document.getElementById('ps-non-anime-code');
-    if (code) code.textContent = psSerializeNonAnime() || '（空：不排除任何平台）';
+    if (code) code.textContent = psSerializeNonAnime() || '（空：不排除）';
     if (!box) return;
     const excludedSet = {};
     (psState.nonAnimeExcluded || []).forEach(function (k) { excludedSet[k] = true; });
     let html = '';
     PS_ALL_PLATFORMS.forEach(function (p) {
         const excluded = !!excludedSet[p.key];
-        html += '<button type="button" class="ps-filter-chip ' + (excluded ? 'is-excluded' : 'is-included') + '" aria-pressed="' + (excluded ? 'false' : 'true') + '" ' +
-            'title="' + (excluded ? '普通剧已排除（点击取消排除）' : '普通剧正常搜索（点击排除）') + '" ' +
+        html += '<button type="button" class="ps-filter-chip ' + (excluded ? 'is-excluded' : 'is-included') + '" aria-pressed="' + (excluded ? 'true' : 'false') + '" ' +
+            'title="点击切换：' + (excluded ? '普通剧不搜 → 改为普通剧也搜' : '普通剧会搜 → 改为普通剧不搜') + '" ' +
             'data-ps-act="toggle-non-anime" data-ps-key="' + psEsc(p.key) + '">' +
-            psIcon(excluded ? 'x-circle' : 'check-circle') +
-            '<span class="ps-chip-label">' + psEsc(p.name) + '</span>' +
-            '<span style="font-size:11px;opacity:0.78;">' + (excluded ? '排除' : '搜索') + '</span>' +
+            '<span class="ps-chip-top">' + psIcon(excluded ? 'x-circle' : 'check-circle') + '<span class="ps-chip-label">' + psEsc(p.name) + '</span></span>' +
+            '<span class="ps-chip-state">' + (excluded ? '普通剧不搜' : '普通剧会搜') + '</span>' +
             '</button>';
     });
     box.innerHTML = html;
@@ -1384,4 +1408,5 @@ function psRenderAll() {
     } catch (e) {
         console.error('平台策略界面渲染失败:', e);
     }
-}`;
+}
+`;
