@@ -83,6 +83,12 @@ function hideSensitiveInfo(message) {
     }
   }
 
+  // 遮蔽 URL query 与独立 key=value 片段中的凭据参数，保留参数名、非敏感参数与链接结构
+  processedMessage = processedMessage.replace(
+    /(?<![\w-])(token|admin[_-]?token|access[_-]?token|refresh[_-]?token|api[_-]?key|key|cookie|password|passwd|auth(?:orization)?|sign(?:ature)?|sig|secret)=([^&\s"'#<>\\，。；：！？、（）【】《》「」]+)/gi,
+    '$1=***',
+  );
+
   return processedMessage;
 }
 
