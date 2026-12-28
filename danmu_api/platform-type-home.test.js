@@ -128,6 +128,28 @@ test('类型平台计划与阶段构建：动漫专用顺序、非动漫剔除�
   assert.ok(buildTypePlatformStages(unknownAll, ['default'])[0].excludedSources instanceof Set);
 });
 
+
+test('动漫平台顺序默认继承 MERGE_SOURCE_PAIRS 合并组与 SOURCE_ORDER（auto 或空）', () => {
+  const sourceOrder = ['tencent', 'bilibili', 'hongguo', 'youku'];
+  const mergeSourcePairs = [{ primary: 'bilibili', secondaries: ['tencent'] }];
+  const platformOrderArr = ['bilibili', 'tencent', null];
+  for (const animeRaw of ['auto', '']) {
+    const plan = buildTypePlatformPlan({
+      typeKind: 'anime', typeSource: 'tmdb-genre', sourceOrder, platformOrderArr,
+      animePlatformOrderRaw: animeRaw, nonAnimeExcludedRaw: 'bahamut,jcy',
+      unknownMode: 'all', mergeSourcePairs
+    });
+    assert.equal(plan.applied, true);
+    assert.deepEqual(plan.platformOrder, ['bilibili&tencent', 'hongguo', 'youku', null]);
+  }
+  const custom = buildTypePlatformPlan({
+    typeKind: 'anime', typeSource: 'tmdb-genre', sourceOrder, platformOrderArr,
+    animePlatformOrderRaw: 'youku&tencent,hongguo', nonAnimeExcludedRaw: 'bahamut,jcy',
+    unknownMode: 'all', mergeSourcePairs
+  });
+  assert.deepEqual(custom.platformOrder, ['youku&tencent', 'hongguo', null]);
+});
+
 test('Globals 解析 PLATFORM_ORDER=auto 与新增 env 配置项，且进入 /api/config 分类', async () => {
   reset({
     SOURCE_ORDER: 'hongguo,bilibili,tencent,youku',
@@ -140,7 +162,7 @@ test('Globals 解析 PLATFORM_ORDER=auto 与新增 env 配置项，且进入 /ap
     HONGGUO_COMMENT_CONCURRENCY: '8'
   });
   assert.deepEqual(globals.platformOrderArr, ['bilibili&tencent', 'hongguo', 'youku', null]);
-  assert.deepEqual(Envs.accessedEnvVars.get('PLATFORM_ORDER'), ['bilibili&tencent', 'hongguo', 'youku']);
+  assert.equal(Envs.accessedEnvVars.get('PLATFORM_ORDER'), 'auto');
   assert.equal(globals.animePlatformOrder, 'bilibili&bahamut,jcy');
   assert.equal(globals.nonAnimeExcludedPlatforms, 'bahamut,jcy');
   assert.equal(globals.typePlatformUnknownMode, 'two-stage');
@@ -148,6 +170,8 @@ test('Globals 解析 PLATFORM_ORDER=auto 与新增 env 配置项，且进入 /ap
   assert.equal(globals.hongguoCommentConcurrency, 8);
 
   const rawCfg = await handleConfig(); const cfg = typeof rawCfg.json === 'function' ? await rawCfg.json() : rawCfg;
+  assert.equal(cfg.envs.PLATFORM_ORDER, 'auto', '/api/config 预览值也应保持 auto 字符串');
+  assert.equal(cfg.originalEnvVars.PLATFORM_ORDER, 'auto');
   for (const key of ['ANIME_PLATFORM_ORDER', 'NON_ANIME_EXCLUDED_PLATFORMS', 'TYPE_PLATFORM_UNKNOWN_MODE', 'ANIME_PERSON_FILTER_BUDGET_MS', 'HONGGUO_COMMENT_CONCURRENCY']) {
     assert.ok(Object.hasOwn(cfg.envVarConfig, key), `envVarConfig 缺少 ${key}`);
   }

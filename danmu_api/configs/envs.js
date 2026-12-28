@@ -198,7 +198,7 @@ export class Envs {
         mergeSourcePairs: mergeSourcePairs || this.resolveMergeSourcePairs(),
         allowed: this.ALLOWED_PLATFORMS
       });
-      this.accessedEnvVars.set('PLATFORM_ORDER', orderArr);
+      this.accessedEnvVars.set('PLATFORM_ORDER', 'auto');
       return orderArr.length > 0 ? [...orderArr, null] : [null];
     }
 
@@ -578,7 +578,7 @@ export class Envs {
 
       // 匹配配置
       'PLATFORM_ORDER': { category: 'match', type: 'multi-select', options: this.ALLOWED_PLATFORMS, description: '自动匹配的平台组搜索与选择顺序：逗号分组，按组依次执行；填 auto 可自动跟随 MERGE_SOURCE_PAIRS 组序并接上 SOURCE_ORDER 剩余源；& 连接同组并发来源。有有效季集匹配就停止，不启动后续组；全部未命中才搜索其余启用源。\n示例：tencent&youku,hongguo。只搜索 SOURCE_ORDER 已启用的来源。\n& 本身不启用弹幕合并，实际合并由 MERGE_SOURCE_PAIRS / CUSTOM_MERGE_RULES 控制。指定平台或手动选择优先。' },
-      'ANIME_PLATFORM_ORDER': { category: 'match', type: 'multi-select', options: this.ALLOWED_PLATFORMS, description: '【按类型选平台】识别为动漫/番剧时优先使用的平台组顺序（格式同 PLATFORM_ORDER，逗号分组、& 组内并发）。留空则跟随 PLATFORM_ORDER。末尾仍兜底其余启用源；手动指定平台或映射规则优先。' },
+      'ANIME_PLATFORM_ORDER': { category: 'match', type: 'multi-select', options: this.ALLOWED_PLATFORMS, description: '【按类型选平台】动漫/番剧搜索平台顺序：默认 auto（或留空）直接继承 MERGE_SOURCE_PAIRS 合并组顺序 + SOURCE_ORDER 剩余启用源，无需重复设置；也可自定义逗号分组、& 组内并发。手动指定平台或映射规则优先。' },
       'NON_ANIME_EXCLUDED_PLATFORMS': { category: 'match', type: 'multi-select', options: this.ALLOWED_PLATFORMS, description: '【按类型选平台】识别为普通非动漫剧集（国产剧/电视剧/综艺/短剧等）时不搜索的平台，逗号分隔，如 bahamut,dongmanguo,jcy。留空则不排除。未知类型默认不受影响。' },
       'TYPE_PLATFORM_UNKNOWN_MODE': { category: 'match', type: 'select', options: ['all', 'two-stage'], description: '类型无法确认时的平台策略：all=保持全量搜索（保守不漏弹幕）；two-stage=先搜未排除的主源组，未命中再补搜 NON_ANIME_EXCLUDED_PLATFORMS 中的平台。' },
       'ANIME_PERSON_FILTER_BUDGET_MS': { category: 'danmu', type: 'number', min: 1000, max: 15000, description: '动漫弹幕人物过滤最长等待毫秒数（默认3000）。动漫在拿到首批演员/角色名单后即开始过滤，其余来源后台补齐，避免整批等满12秒。' },

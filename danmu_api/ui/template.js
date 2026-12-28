@@ -135,29 +135,29 @@ export const HTML_TEMPLATE = /* html */ `
 
                 <!-- 4 大核心指标卡片 -->
                 <div class="dash-grid-4 hm-dash-grid">
-                    <div class="dash-card">
-                        <div class="dash-card-header"><span>今日 API 请求数</span></div>
+                    <div class="dash-card kpi-blue">
+                        <div class="dash-card-header"><span>${renderIcon('bar-chart')} 今日 API 请求数</span></div>
                         <div class="dash-big-num" id="stat-today-requests">—</div>
                         <div class="dash-sub-line" id="stat-today-requests-sub">弹幕请求 — · 累计请求 —</div>
                         <div class="dash-card-footer">今日 00:00 起累计请求次数</div>
                     </div>
-                    <div class="dash-card">
-                        <div class="dash-card-header"><span>自动匹配命中率</span></div>
+                    <div class="dash-card kpi-green">
+                        <div class="dash-card-header"><span>${renderIcon('check-circle')} 自动匹配命中率</span></div>
                         <div class="dash-big-num" id="stat-match-rate">—</div>
                         <div class="dash-sub-line" id="stat-match-sub">今日匹配 — · 命中 —</div>
-                        <div class="dash-card-footer">matchesHit / matches（无匹配显示 —）</div>
+                        <div class="dash-card-footer">匹配成功占比（今日匹配为 0 时显示 —）</div>
                     </div>
-                    <div class="dash-card">
-                        <div class="dash-card-header"><span>今日返回弹幕条数</span></div>
+                    <div class="dash-card kpi-pink">
+                        <div class="dash-card-header"><span>${renderIcon('comment')} 今日返回弹幕条数</span></div>
                         <div class="dash-big-num"><span id="stat-danmu-today">—</span><span class="hm-big-unit" id="stat-danmu-unit">条</span></div>
                         <div class="dash-sub-line" id="stat-danmu-sub">累计返回弹幕 —</div>
                         <div class="dash-card-footer">超过 1 万条以万为单位显示，悬停数字查看精确值</div>
                     </div>
-                    <div class="dash-card">
-                        <div class="dash-card-header"><span>弹幕缓存命中率</span></div>
+                    <div class="dash-card kpi-amber">
+                        <div class="dash-card-header"><span>${renderIcon('database')} 弹幕缓存命中率</span></div>
                         <div class="dash-big-num" id="stat-cache-rate">—</div>
                         <div class="dash-sub-line" id="stat-cache-sub">命中 — · 未命中 —</div>
-                        <div class="dash-card-footer">commentCacheHits / (hits + misses)</div>
+                        <div class="dash-card-footer">弹幕缓存直接返回比例（少回源）</div>
                     </div>
                 </div>
 
@@ -241,168 +241,165 @@ export const HTML_TEMPLATE = /* html */ `
                 </div>
             </div>
 
-            <!-- 平台策略 -->
+            <!-- 平台策略（精简版：3 步卡片 + 一次保存） -->
             <div class="section" id="platform-section">
-                <div class="ps-intro-card">
-                    <div class="ps-intro-title">平台选源与分组策略</div>
-                    <p class="ps-intro-text">下面这一份分组同时决定<strong>启用哪些平台</strong>（SOURCE_ORDER）、<strong>各平台先后顺序</strong>，以及<strong>组内弹幕合并关系</strong>（MERGE_SOURCE_PAIRS，第 1 个为主源）。普通电视剧与动漫番剧的差异化选源在下方「按剧集类型平台策略」单独调整即可，不需要重复配置多份列表。</p>
-                    <div class="ps-intro-sub">组内开启「合并」的平台并发请求并合并弹幕；未开启合并的平台按组顺序与组内位置依次参与自动匹配。所有修改在点击「保存」后写入后端配置，不会自动提交。</div>
+                <div class="ps-simple-head">
+                    <div>
+                        <h2>弹幕平台策略</h2>
+                        <p>只设一遍：第 1 步的分组同时决定「启用哪些平台」和「先搜哪个、弹幕怎么合并」；第 2、3 步只管动漫和普通剧的差异。改完点最下面一个保存按钮即可。</p>
+                    </div>
+                    <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="reload-config">${renderIcon('refresh-cw')} 重新读取</button>
                 </div>
                 <div class="hm-notice hm-notice-error" id="ps-permission-banner" hidden></div>
+                <div class="ps-dirty-banner" id="ps-dirty-banner" hidden>你有未保存的修改，请点页面底部「保存全部平台策略」让它生效。</div>
 
-                <!-- A. 基础平台分组编辑器 -->
-                <div class="hm-panel">
-                    <div class="hm-panel-head">
-                        <div>
-                            <h3>A. 基础平台分组 <span class="ps-dirty-badge" id="ps-base-dirty-badge" hidden>未保存更改</span></h3>
-                            <p class="hm-panel-sub">统一维护启用列表、组内顺序、合并关系与自动匹配分组顺序</p>
+                <!-- 第 1 步：平台顺序与合并（蓝色） -->
+                <div class="hm-panel ps-theme-card ps-card-blue">
+                    <div class="ps-card-banner">
+                        <div class="ps-card-banner-title"><span class="ps-step-badge ps-step-blue">1</span> 平台顺序与弹幕合并 <span class="ps-dirty-badge" id="ps-base-dirty-badge" hidden>未保存</span></div>
+                        <div class="ps-card-banner-desc">从上到下依次尝试；同一行里的平台<strong>一起搜索</strong>。勾上「合并弹幕」的平台会把弹幕合在一起，排在最左的是<strong>主源</strong>。</div>
+                    </div>
+                    <div class="ps-card-body">
+                        <div class="ps-flow-box">
+                            <div class="ps-flow-title">实际搜索顺序预览 <span class="ps-flow-hint" id="ps-auto-preview-hint">（auto：自动继承下面的合并组顺序）</span></div>
+                            <div class="ps-preview-chain" id="ps-order-preview"></div>
+                            <div id="ps-mode-desc" class="ps-mode-inline-hint">跟随合并组 (auto)：合并组按上面的顺序先并发执行，没进合并组的启用平台排在后面。</div>
                         </div>
-                        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                            <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="reload-config">${renderIcon('refresh-cw')} 重新读取配置</button>
-                            <button type="button" class="btn btn-primary hm-btn-sm" data-ps-act="add-group">${renderIcon('plus')} 新建分组</button>
+
+                        <div class="ps-groups-list" id="ps-groups-list"></div>
+                        <button type="button" class="ps-dashed-add" data-ps-act="add-group">${renderIcon('plus')} 添加一组（再把平台移进来）</button>
+
+                        <div class="ps-pool-simple">
+                            <div class="ps-pool-simple-head">未启用的平台（点击「+ 启用」加回到最后，平时不搜）</div>
+                            <div class="ps-pool-chips" id="ps-disabled-pool"></div>
                         </div>
-                    </div>
-
-                    <div class="hm-note" style="margin-bottom:8px;font-weight:600;color:var(--theme-text);">自动匹配分组顺序（PLATFORM_ORDER）模式</div>
-                    <div class="ps-segmented" role="group" aria-label="PLATFORM_ORDER 模式">
-                        <button type="button" class="ps-seg-btn active" id="ps-mode-auto-btn" data-ps-act="mode-auto">跟随合并组（auto）</button>
-                        <button type="button" class="ps-seg-btn" id="ps-mode-custom-btn" data-ps-act="mode-custom">自定义自动匹配分组顺序</button>
-                    </div>
-                    <p class="hm-note" id="ps-mode-desc" style="margin:10px 0 0;">auto 模式：PLATFORM_ORDER 保存为 auto，按 MERGE_SOURCE_PAIRS 合并组 + 其余启用源顺序自动排组。</p>
-
-                    <div class="ps-preview-box">
-                        <div class="hm-note" style="font-weight:700;color:var(--theme-text);">执行顺序预览（未命中时从左到右依次尝试）</div>
-                        <div class="ps-preview-row" style="margin-top:10px;"><div class="ps-preview-chain" id="ps-order-preview"></div></div>
-                        <div class="ps-preview-row"><span class="ps-preview-label">PLATFORM_ORDER：</span><code class="hm-code-chip" id="ps-platform-order-code">auto</code></div>
-                        <div class="ps-preview-row"><span class="ps-preview-label">SOURCE_ORDER：</span><code class="hm-code-chip" id="ps-source-order-code">—</code></div>
-                        <div class="ps-preview-row"><span class="ps-preview-label">MERGE_SOURCE_PAIRS：</span><code class="hm-code-chip" id="ps-merge-pairs-code">—</code></div>
-                    </div>
-
-                    <div class="ps-groups-list" id="ps-groups-list"></div>
-
-                    <div class="ps-pool-box">
-                        <div class="ps-pool-head">
-                            <span class="ps-pool-title">未启用平台池（<span id="ps-pool-count">0</span>）· 不会写入 SOURCE_ORDER</span>
-                            <div class="ps-pool-controls">
-                                <span>一键加回目标：</span>
-                                <select class="ps-mini-select" id="ps-pool-target-group" aria-label="未启用平台加回目标分组"></select>
-                                <button type="button" class="ps-btn-compact btn btn-secondary" data-ps-act="enable-all">全部启用</button>
-                            </div>
-                        </div>
-                        <div class="ps-pool-chips" id="ps-disabled-pool"></div>
-                    </div>
-
-                    <!-- 自定义自动匹配分组顺序 -->
-                    <div id="ps-custom-order-section" hidden style="margin-top:20px;">
-                        <div class="ps-subcard">
-                            <div class="ps-subcard-head">
-                                <span class="ps-subcard-title">自动匹配分组顺序（PLATFORM_ORDER 自定义值）</span>
-                                <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                                    <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="sync-custom">${renderIcon('refresh-cw')} 从当前基础分组同步</button>
-                                    <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="order-add-group" data-ps-kind="custom">${renderIcon('plus')} 新建匹配组</button>
-                                </div>
-                            </div>
-                            <p class="hm-note" style="margin:0 0 10px;">组内平台以 <code>&amp;</code> 连接并发请求，组与组之间按上下顺序依次执行。此列表决定 PLATFORM_ORDER，不影响上方 SOURCE_ORDER 启用列表。</p>
-                            <div class="ps-groups-list" id="ps-custom-order-list"></div>
-                        </div>
-                    </div>
-
-                    <div class="ps-save-bar">
-                        <button type="button" class="btn btn-success ps-save-btn" id="ps-save-platform-btn" data-ps-act="save-base">${renderIcon('save')} 保存平台设置</button>
-                        <span class="hm-note">将依次串行保存 SOURCE_ORDER、MERGE_SOURCE_PAIRS、PLATFORM_ORDER</span>
-                        <div class="ps-save-progress" id="ps-save-progress" hidden></div>
-                        <div class="hm-notice" id="ps-save-result" hidden style="width:100%;"></div>
+                        <select id="ps-pool-target-group" hidden><option value="new">作为独立新分组加到最后</option></select>
+                        <div class="hm-note ps-ps-tip">小提示：组里的「← →」调整组内先后（第 1 个为主源）；「上移 / 下移」调整整组先后顺序；也可以直接拖动平台标签。</div>
                     </div>
                 </div>
 
-                <!-- B. 按剧集类型平台策略 -->
-                <div class="hm-panel">
-                    <div class="hm-panel-head">
-                        <div>
-                            <h3>B. 按剧集类型平台策略 <span class="ps-dirty-badge" id="ps-type-dirty-badge" hidden>未保存更改</span></h3>
-                            <p class="hm-panel-sub">在上方基础分组之上，针对动漫番剧、普通非动漫剧集与类型未知场景做差异化选源与提速</p>
-                        </div>
+                <!-- 第 2 步：动漫番剧（粉色） -->
+                <div class="hm-panel ps-theme-card ps-card-pink">
+                    <div class="ps-card-banner">
+                        <div class="ps-card-banner-title"><span class="ps-step-badge ps-step-pink">2</span> 动漫 / 番剧怎么搜 <span class="ps-dirty-badge" id="ps-type-dirty-badge" hidden>未保存</span></div>
+                        <div class="ps-card-banner-desc">只对<strong>动漫、番剧、国漫、日番、剧场版</strong>生效。默认直接沿用第 1 步的合并组顺序，不需要再设置一遍。</div>
                     </div>
-
-                    <!-- B1 动漫 / 番剧 -->
-                    <div class="ps-subcard">
-                        <div class="ps-subcard-head">
-                            <span class="ps-subcard-title">动漫 / 番剧类分组顺序</span>
-                            <span class="ps-follow-tag" id="ps-anime-status-tag">当前跟随默认自动匹配分组</span>
+                    <div class="ps-card-body">
+                        <div class="ps-choice-row" role="group" aria-label="动漫番剧搜索方式">
+                            <button type="button" class="ps-choice-card ps-choice-pink is-active" id="ps-anime-follow-btn" data-ps-act="anime-mode" data-ps-mode="auto">
+                                <div class="ps-choice-title">跟随第 1 步的合并组顺序（推荐）</div>
+                                <div class="ps-choice-sub">合并组改了这里自动跟着改，设置一遍就够</div>
+                            </button>
+                            <button type="button" class="ps-choice-card ps-choice-pink" id="ps-anime-custom-btn" data-ps-act="anime-mode" data-ps-mode="custom">
+                                <div class="ps-choice-title">单独给动漫指定顺序</div>
+                                <div class="ps-choice-sub">例如让 bili+baha 最先并发，其他平台补刀</div>
+                            </button>
                         </div>
-                        <p class="hm-note" style="margin:0;">操作对象 <code>ANIME_PLATFORM_ORDER</code>：仅作用于识别为动漫/番剧的作品。留空时不做任何覆盖，自动跟随普通自动匹配分组顺序。组内第一个为优先主源，可用 &amp; 表示并发补刀。</p>
-                        <div class="hm-notice hm-notice-info" id="ps-anime-default-note" style="margin-top:12px;">
-                            <span>当前未设置动漫专用顺序，动漫剧跟随上方默认自动匹配分组。</span>
-                            <button type="button" class="btn btn-primary hm-btn-sm" data-ps-act="fill-anime">一键填入当前分组作为起点</button>
+                        <div class="ps-inherit-preview" id="ps-anime-inherit-box">
+                            <div class="ps-inherit-label">动漫实际会按下面的顺序搜（继承合并组）：</div>
+                            <div class="ps-preview-chain" id="ps-anime-preview"></div>
                         </div>
-                        <div class="ps-groups-list" id="ps-anime-groups" style="margin-top:12px;"></div>
-                        <div class="ps-preset-row">
-                            <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="order-add-group" data-ps-kind="anime">${renderIcon('plus')} 新建动漫分组</button>
-                            <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="fill-anime">填入当前默认分组</button>
-                            <button type="button" class="btn btn-primary hm-btn-sm" data-ps-act="anime-preset" data-ps-preset="bili-baha">预设：bili+baha 优先，动漫共和国/囧次元补刀</button>
-                            <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="anime-preset" data-ps-preset="reset">重置为跟随默认</button>
+                        <div id="ps-anime-custom-box" hidden>
+                            <div class="ps-preset-row" style="margin-top:12px;">
+                                <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="anime-preset" data-ps-preset="bili-baha">预设：bili+baha 优先，动漫站补刀</button>
+                                <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="fill-anime">复制第 1 步分组作为起点</button>
+                            </div>
+                            <div class="ps-groups-list" id="ps-anime-groups" style="margin-top:12px;"></div>
+                            <button type="button" class="ps-dashed-add" data-ps-act="order-add-group" data-ps-kind="anime">${renderIcon('plus')} 添加动漫搜索组</button>
                         </div>
-                        <div class="ps-preview-row" style="margin-top:10px;"><span class="ps-preview-label">ANIME_PLATFORM_ORDER：</span><code class="hm-code-chip" id="ps-anime-code">（留空：跟随默认）</code></div>
+                        <span class="ps-anime-status-tag" id="ps-anime-status-tag" hidden></span>
                     </div>
+                </div>
 
-                    <!-- B2 普通剧集排除平台 -->
-                    <div class="ps-subcard">
-                        <div class="ps-subcard-head">
-                            <span class="ps-subcard-title">普通剧集（非动漫）排除平台</span>
-                            <span class="hm-note">绿色 = 该剧会搜 · 灰色删除线 = 普通剧排除</span>
+                <!-- 第 3 步：普通国产剧 / 短剧（绿色） -->
+                <div class="hm-panel ps-theme-card ps-card-green">
+                    <div class="ps-card-banner">
+                        <div class="ps-card-banner-title"><span class="ps-step-badge ps-step-green">3</span> 普通国产剧 / 短剧怎么搜</div>
+                        <div class="ps-card-banner-desc">标成<strong>「普通剧不搜」</strong>的平台，在国产电视剧、综艺、短剧里会直接跳过（动漫不受影响；手动指定平台也不受影响）。</div>
+                    </div>
+                    <div class="ps-card-body">
+                        <div class="ps-preset-row" style="margin:0 0 14px;">
+                            <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="non-anime-preset" data-ps-preset="baha">只排除纯动漫站（baha/动漫共和国/囧次元）</button>
+                            <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="non-anime-preset" data-ps-preset="baha-bili">连 B站也一起排除</button>
+                            <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="non-anime-preset" data-ps-preset="none">不排除任何平台</button>
                         </div>
                         <div class="ps-filter-chips" id="ps-non-anime-chips"></div>
-                        <div class="ps-preset-row">
-                            <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="non-anime-preset" data-ps-preset="baha">仅排除 baha/动漫共和国/囧次元</button>
-                            <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="non-anime-preset" data-ps-preset="baha-bili">额外连 B站也排除（即 bilibili,bahamut,dongmanguo,jcy）</button>
-                            <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="non-anime-preset" data-ps-preset="none">不排除任何平台（清空）</button>
-                        </div>
-                        <p class="hm-note" style="margin:10px 0 0;">提示：bilibili 也有一部分国产剧，按需勾选排除；手动指定平台 / 映射规则指定的平台不受此排除影响。</p>
-                        <div class="ps-preview-row" style="margin-top:6px;"><span class="ps-preview-label">NON_ANIME_EXCLUDED_PLATFORMS：</span><code class="hm-code-chip" id="ps-non-anime-code">（空：不排除）</code></div>
-                    </div>
 
-                    <!-- B3 类型未知策略 -->
-                    <div class="ps-subcard">
-                        <div class="ps-subcard-head">
-                            <span class="ps-subcard-title">类型无法识别时（TYPE_PLATFORM_UNKNOWN_MODE）</span>
-                        </div>
-                        <div class="ps-radio-grid">
-                            <label class="ps-radio-card is-active" id="ps-unknown-card-all">
-                                <input type="radio" name="ps-unknown-mode" value="all" id="ps-unknown-all-radio" data-ps-change="unknown-mode" checked>
-                                <span><span class="ps-radio-title">保守全搜（不漏弹幕）</span><span class="ps-radio-desc">模式 all（默认）：不根据类型剔除平台，所有启用平台均参与搜索，命中率优先。</span></span>
-                            </label>
-                            <label class="ps-radio-card" id="ps-unknown-card-two-stage">
-                                <input type="radio" name="ps-unknown-mode" value="two-stage" id="ps-unknown-two-stage-radio" data-ps-change="unknown-mode">
-                                <span><span class="ps-radio-title">先国产主源再补搜动漫源（两阶段）</span><span class="ps-radio-desc">模式 two-stage：先排除动漫专属平台搜一轮，未命中再补搜被排除的平台，兼顾速度。</span></span>
-                            </label>
-                        </div>
-                    </div>
-
-                    <!-- B4 提速与缓存参数 -->
-                    <div class="ps-subcard">
-                        <div class="ps-subcard-head">
-                            <span class="ps-subcard-title">常用提速与缓存参数</span>
-                        </div>
-                        <div class="ps-number-grid">
-                            <div class="ps-number-field">
-                                <label class="ps-number-label" for="ps-cache-minutes">弹幕缓存时间 COMMENT_CACHE_MINUTES（分钟）</label>
-                                <input type="number" class="ps-number-input" id="ps-cache-minutes" min="1" max="120" step="1" value="10">
-                                <p class="hm-note" id="ps-cache-minutes-hint" style="margin:8px 0 0;">建议 10~30 分钟；若当前为 1~2 分钟缓存偏短，弹幕回源请求会显著增多。</p>
-                            </div>
-                            <div class="ps-number-field">
-                                <label class="ps-number-label" for="ps-hg-concurrency">红果全集弹幕并发数 HONGGUO_COMMENT_CONCURRENCY</label>
-                                <input type="number" class="ps-number-input" id="ps-hg-concurrency" min="1" max="16" step="1" value="6">
-                                <p class="hm-note" style="margin:8px 0 0;">允许范围 1–16，默认 6；数值越大拉取全集弹幕越快，但过高可能触发源站限流。</p>
+                        <div class="ps-unknown-simple">
+                            <div class="ps-unknown-title">遇到拿不准是不是动漫的剧，怎么办？</div>
+                            <div class="ps-choice-row">
+                                <label class="ps-radio-card is-active" id="ps-unknown-card-all">
+                                    <input type="radio" name="ps-unknown-mode" value="all" id="ps-unknown-all-radio" data-ps-change="unknown-mode" checked>
+                                    <span><span class="ps-radio-title">稳妥优先：全部平台一起搜</span><span class="ps-radio-desc">最不容易漏弹幕，和普通剧没区别</span></span>
+                                </label>
+                                <label class="ps-radio-card" id="ps-unknown-card-two-stage">
+                                    <input type="radio" name="ps-unknown-mode" value="two-stage" id="ps-unknown-two-stage-radio" data-ps-change="unknown-mode">
+                                    <span><span class="ps-radio-title">速度优先：先搜国内主源，不行再补动漫站</span><span class="ps-radio-desc">普通剧更快命中，冷门动漫晚一步搜到</span></span>
+                                </label>
                             </div>
                         </div>
                     </div>
+                </div>
 
-                    <div class="ps-save-bar">
-                        <button type="button" class="btn btn-success ps-save-btn" id="ps-save-type-btn" data-ps-act="save-type">${renderIcon('save')} 保存类型与提速设置</button>
-                        <span class="hm-note">配置已保存，若当前部署方式下未立即生效可重启容器。</span>
-                        <div class="ps-save-progress" id="ps-type-save-progress" hidden></div>
-                        <div class="hm-notice" id="ps-type-save-result" hidden style="width:100%;"></div>
+                <!-- 高级与底层值：默认折叠 -->
+                <details class="ps-advanced-details" id="ps-advanced-details">
+                    <summary>高级设置与底层配置值（一般用不到，点开查看）</summary>
+                    <div class="ps-advanced-body">
+                        <div class="ps-subcard">
+                            <div class="ps-subcard-head">
+                                <span class="ps-subcard-title">手动固定自动匹配顺序（PLATFORM_ORDER）</span>
+                                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                                    <button type="button" class="btn btn-secondary hm-btn-sm active" id="ps-mode-auto-btn" data-ps-act="mode-auto">跟随合并组 (auto)</button>
+                                    <button type="button" class="btn btn-secondary hm-btn-sm" id="ps-mode-custom-btn" data-ps-act="mode-custom">手动固定顺序</button>
+                                </div>
+                            </div>
+                            <p class="hm-note">平时保持「跟随合并组 (auto)」即可，搜索分组会自动跟随上面的合并组。手动固定后合并组改动不会自动带到这里。</p>
+                            <div id="ps-custom-order-off-note">当前为 auto 跟随模式，搜索顺序自动继承第 1 步的合并组。</div>
+                            <div id="ps-custom-order-section" hidden>
+                                <div class="ps-preset-row" style="margin:8px 0;">
+                                    <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="sync-custom">${renderIcon('refresh-cw')} 从第 1 步分组同步</button>
+                                    <button type="button" class="btn btn-secondary hm-btn-sm" data-ps-act="order-add-group" data-ps-kind="custom">${renderIcon('plus')} 新建匹配组</button>
+                                </div>
+                                <div class="ps-groups-list" id="ps-custom-order-list"></div>
+                            </div>
+                        </div>
+
+                        <div class="ps-subcard">
+                            <div class="ps-subcard-head"><span class="ps-subcard-title">缓存与拉取参数</span></div>
+                            <div class="ps-number-grid">
+                                <div class="ps-number-field">
+                                    <label class="ps-number-label" for="ps-cache-minutes">弹幕缓存时间 COMMENT_CACHE_MINUTES（分钟）</label>
+                                    <input type="number" class="ps-number-input" id="ps-cache-minutes" min="1" max="120" step="1" value="10">
+                                    <p class="hm-note" id="ps-cache-minutes-hint" style="margin:8px 0 0;">建议 10~30 分钟</p>
+                                </div>
+                                <div class="ps-number-field">
+                                    <label class="ps-number-label" for="ps-hg-concurrency">红果全集弹幕并发 HONGGUO_COMMENT_CONCURRENCY（1–16）</label>
+                                    <input type="number" class="ps-number-input" id="ps-hg-concurrency" min="1" max="16" step="1" value="6">
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="ps-subcard">
+                            <div class="ps-subcard-head"><span class="ps-subcard-title">底层变量值预览（保存时会写入这几个变量）</span></div>
+                            <div class="ps-raw-kv"><span>SOURCE_ORDER</span><code id="ps-source-order-code">—</code></div>
+                            <div class="ps-raw-kv"><span>MERGE_SOURCE_PAIRS</span><code id="ps-merge-pairs-code">—</code></div>
+                            <div class="ps-raw-kv"><span>PLATFORM_ORDER</span><code id="ps-platform-order-code">auto</code></div>
+                            <div class="ps-raw-kv"><span>ANIME_PLATFORM_ORDER</span><code id="ps-anime-code">auto</code></div>
+                            <div class="ps-raw-kv"><span>NON_ANIME_EXCLUDED_PLATFORMS</span><code id="ps-non-anime-code">—</code></div>
+                        </div>
                     </div>
+                </details>
+
+                <!-- 一次保存 -->
+                <div class="ps-sticky-save-bar">
+                    <div class="ps-sticky-save-top">
+                        <button type="button" class="btn btn-success ps-save-all-btn" id="ps-save-all-btn" data-ps-act="save-all">${renderIcon('save')} 保存全部平台策略</button>
+                        <span class="ps-save-all-tip">一键保存第 1～3 步的所有设置，立即热更新生效，不用重启容器</span>
+                    </div>
+                    <div class="ps-save-progress" id="ps-save-progress" hidden></div>
+                    <div class="ps-save-progress" id="ps-type-save-progress" hidden></div>
+                    <div class="hm-notice" id="ps-save-result" hidden></div>
+                    <div class="hm-notice" id="ps-type-save-result" hidden></div>
                 </div>
             </div>
 
