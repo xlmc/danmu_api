@@ -5,6 +5,29 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
+const HANDLER_ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const ENV_FILE_PATH = path.join(HANDLER_ROOT_DIR, 'config', '.env');
+
+// 确保 config/.env 存在：新装环境首次通过页面保存配置时，自动从模板或根目录 .env 初始化。
+function ensureEnvFileExists() {
+  if (fs.existsSync(ENV_FILE_PATH)) return ENV_FILE_PATH;
+  fs.mkdirSync(path.dirname(ENV_FILE_PATH), { recursive: true });
+  const candidates = [
+    path.join(HANDLER_ROOT_DIR, 'config', '.env.example'),
+    path.join(HANDLER_ROOT_DIR, 'config_example', '.env.example'),
+    path.join(HANDLER_ROOT_DIR, '.env'),
+    path.join(HANDLER_ROOT_DIR, '.env.example'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      fs.copyFileSync(candidate, ENV_FILE_PATH);
+      return ENV_FILE_PATH;
+    }
+  }
+  fs.writeFileSync(ENV_FILE_PATH, '', 'utf8');
+  return ENV_FILE_PATH;
+}
+
 // =====================
 // Node环境变量处理类
 // =====================
@@ -17,13 +40,8 @@ export class NodeHandler extends BaseHandler {
     const __filename = fileURLToPath(import.meta.url);
     const __dirname = path.dirname(__filename);
 
-    const envPath = path.join(__dirname, '..', '..', '..', 'config', '.env');
-
+    const envPath = ensureEnvFileExists();
     const envExists = fs.existsSync(envPath);
-
-    if (!envExists) {
-      throw new Error('.env not found');
-    }
 
     let updated = false;
 
@@ -123,6 +141,7 @@ export class NodeHandler extends BaseHandler {
 
     try {
       // 从 .env 文件删除
+      ensureEnvFileExists();
       if (fs.existsSync(envPath)) {
         const envContent = fs.readFileSync(envPath, 'utf8');
         const lines = envContent.split('\n');

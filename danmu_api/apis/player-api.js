@@ -22,7 +22,9 @@ import { applySearchKeywordMapping, ensureRemoteTitleMapping, ensureCachedRemote
 import { filterMappingQualifierCandidates, filterMappingTargetCandidates, collectAutoMatchCandidates } from "../utils/auto-match-mapping-util.js";
 import { ensureRemoteAutoMatchMapping, getCachedRemoteAutoMatchMappingRules } from "../utils/auto-match-mapping-url-util.js";
 import { extractEpisodeTitle, convertChineseNumber, parseFileName, extractReleaseGroups, createDynamicPlatformOrder, normalizeTitleForMatch, extractYear, candidateMediaType, isTheatricalTitle, workIdentityConflict, titleMatches, extractEpisodeNumberFromTitle, extractSeasonNumberFromAnimeTitle, extractAnimeTitle, buildTitleKeywordQueries, compoundTitleMatches, getExplicitSeasonNumber, formatDubVersionTitle, DUB_SOURCE_PATTERN, decodeUrlEncodedText, splitTitleYear } from "../utils/common-util.js";
-import { getTmdbMediaTitleById, getTmdbSeasonBoundaries, getDomesticPersonMetadataForTitle } from "../utils/tmdb-util.js";
+import { getTmdbMediaTitleById, getTmdbSeasonBoundaries, getDomesticPersonMetadataForTitle, searchTmdbTitles } from "../utils/tmdb-util.js";
+import { trackSourcePromise } from "../utils/stats-util.js";
+import { buildTypePlatformPlan, buildTypePlatformStages, classifyByTitleMarkers, classifyByTmdbSearch, classifyFromSavedAnimes, stripDubSuffixText } from "../utils/platform-policy-util.js";
 import { applyMergeLogic, MERGE_DELIMITER } from "../utils/merge-util.js";
 import { isVarietyBonusTitle } from '../utils/episode-category-util.js';
 
@@ -791,7 +793,7 @@ async function searchAnimeBody(url, preferAnimeId = null, preferSource = null, d
         sourceSearchMap[source] = sourceSearches.get(searchKey);
       } else {
         sourceSearchMap[source] = traceMatchStep(log, `来源 ${source} 搜索`, () =>
-          sourceLogContext.run(meta.logName, () => meta.instance.search(...args)));
+          trackSourcePromise(source, () => sourceLogContext.run(meta.logName, () => meta.instance.search(...args))));
         sourceSearches?.set(searchKey, sourceSearchMap[source]);
       }
     }
@@ -816,7 +818,7 @@ async function searchAnimeBody(url, preferAnimeId = null, preferSource = null, d
           let pending = sourceSearches?.get(key);
           if (!pending) {
             log('info', `[system] [match-search] ${source} 主副标题关键词回退: ${keyword}`);
-            pending = sourceLogContext.run(meta.logName, () => meta.instance.search(...args));
+            pending = trackSourcePromise(source, () => sourceLogContext.run(meta.logName, () => meta.instance.search(...args)));
             sourceSearches?.set(key, pending);
           }
           const rows = structuredClone(await pending);
@@ -1706,13 +1708,88 @@ function confidentCandidates(animes, { title, season, episode, year, mapping, tm
   return candidates;
 }
 
+// 按剧名+年份缓存 TMDB genre 判定（正/负结果都缓存，避免每集重复请求；未知结果 10 分钟后过期）。
+const TMDB_GENRE_TYPE_CACHE = new Map();
+const TMDB_GENRE_TYPE_PENDING = new Map();
+const TMDB_GENRE_TYPE_CACHE_MAX = 400;
+
+function cleanTypeLookupTitle(title) {
+  return String(title || '')
+    .replace(/\s*from\s+[a-z&]+.*$/i, '')
+    .replace(/[【\[][^】\]]*[】\]]/g, '')
+    .replace(/[(（]\d{4}[)）]/g, '')
+    .trim();
+}
+
+async function lookupTmdbIsAnimation(title, year, mediaType, signal) {
+  const cleanTitle = stripDubSuffixText(cleanTypeLookupTitle(title));
+  if (!cleanTitle) return null;
+  const response = await searchTmdbTitles(cleanTitle, mediaType === 'movie' || mediaType === 'tv' ? mediaType : 'multi', { page: 1, signal });
+  let data = response?.data;
+  if (typeof data === 'string') { try { data = JSON.parse(data); } catch { data = null; } }
+  const results = Array.isArray(response?.results) ? response.results : Array.isArray(data?.results) ? data.results : null;
+  return classifyByTmdbSearch(results, cleanTitle, mediaType === 'movie' || mediaType === 'tv' ? mediaType : null, year);
+}
+
+async function resolveCachedTmdbIsAnimation(title, year, mediaType) {
+  if (!globals.tmdbApiKey) return null;
+  const key = JSON.stringify([cleanTypeLookupTitle(title).toLowerCase(), year || '', mediaType || '']);
+  const now = Date.now();
+  const cached = TMDB_GENRE_TYPE_CACHE.get(key);
+  if (cached && cached.expiresAt > now) return cached.isAnimation;
+  if (TMDB_GENRE_TYPE_PENDING.has(key)) return TMDB_GENRE_TYPE_PENDING.get(key);
+
+  const task = (async () => {
+    let value = null;
+    let failed = false;
+    try {
+      value = await lookupTmdbIsAnimation(title, year, mediaType, AbortSignal.timeout(1500));
+    } catch (error) {
+      log('info', '[system] [match-type] TMDB 动画类型识别超时或失败，按未知类型处理: ' + (error?.name || error?.message || error));
+      value = null;
+      failed = true;
+    }
+    if (TMDB_GENRE_TYPE_CACHE.size >= TMDB_GENRE_TYPE_CACHE_MAX) {
+      TMDB_GENRE_TYPE_CACHE.delete(TMDB_GENRE_TYPE_CACHE.keys().next().value);
+    }
+    // 明确结论缓存 24h；未识别结果缓存 10min；网络超时/失败仅缓存 60s，避免临时故障长时间屏蔽类型识别。
+    TMDB_GENRE_TYPE_CACHE.set(key, {
+      isAnimation: value,
+      expiresAt: now + (value !== null ? 24 * 3600 * 1000 : failed ? 60 * 1000 : 10 * 60 * 1000)
+    });
+    return value;
+  })().finally(() => TMDB_GENRE_TYPE_PENDING.delete(key));
+  TMDB_GENRE_TYPE_PENDING.set(key, task);
+  return task;
+}
+
+async function resolveRequestTypeClassification(title, { year, mediaType, tmdbIdentity } = {}) {
+  if (tmdbIdentity && typeof tmdbIdentity.isAnimation === 'boolean') {
+    return { typeKind: tmdbIdentity.isAnimation ? 'anime' : 'non-anime', typeSource: 'tmdb-identity' };
+  }
+  const marker = classifyByTitleMarkers(title);
+  if (marker !== 'unknown') return { typeKind: marker, typeSource: 'title-marker' };
+  const saved = classifyFromSavedAnimes(title, globals.animes || []);
+  if (saved !== 'unknown') return { typeKind: saved, typeSource: 'saved-animes' };
+  if (globals.tmdbApiKey) {
+    const isAnim = await resolveCachedTmdbIsAnimation(title, year, mediaType);
+    if (isAnim !== null) return { typeKind: isAnim ? 'anime' : 'non-anime', typeSource: 'tmdb-genre' };
+  }
+  return { typeKind: 'unknown', typeSource: 'unknown' };
+}
+
 async function executeMatchAttempt(options) {
   // Platform-qualified mappings may only search their own numbering system.
-  const platformOrder = options.mapping?.targetPlatform
+  const defaultPlatformOrder = options.mapping?.targetPlatform
     ? [options.mapping.targetPlatform]
     : createMatchPlatformOrder(options.preferSource || options.preferredPlatform, options.secondaryPreferredPlatform);
   // Legacy remembered IDs without a source still need the full catalog to locate that ID.
   if (options.preferAnimeId && !options.preferSource) return executeMatchAttemptBody(options);
+
+  // 显式指定平台（手动 source、文件名平台标签、映射 targetPlatform）始终优先于按类型策略。
+  const explicitPlatform = Boolean(options.mapping?.targetPlatform || options.preferredPlatform || options.preferSource);
+  const typePlan = !explicitPlatform && options.typePlatformPlan?.applied ? options.typePlatformPlan : null;
+  const stages = buildTypePlatformStages(typePlan, defaultPlatformOrder).map(s => ({ platformOrder: s.platformOrder, excludedSources: new Set(s.excludedSources || []), onlySources: s.onlySources ? new Set(s.onlySources) : null }));
 
   const sourceSearches = options.sourceSearches ?? new Map();
   const searchedSources = new Set();
@@ -1722,23 +1799,30 @@ async function executeMatchAttempt(options) {
   let seasonYearMatch = null;
   const seasonYears = new Set();
   let exactSeasonYear = false;
-  for (const platform of platformOrder) {
-    if (options.collectionRace?.ugcMatched) break;
-    const members = new Set(String(platform || '').split(/[&＆]/).map(canonicalPlatformName).filter(Boolean));
-    // The final default pass only searches enabled sources not covered by earlier groups.
-    const searchSources = globals.sourceOrderArr.filter(source => platform ? members.has(source) : !searchedSources.has(source));
-    const scope = searchSources.join(',');
-    if (!searchSources.length || visitedScopes.has(scope)) continue;
-    visitedScopes.add(scope);
-    searchSources.forEach(source => searchedSources.add(source));
-    const label = platform || '其余启用来源';
-    log('info', `[system] [match-search] 开始平台组 ${label}，搜索来源: ${scope}`);
-    const selected = await executeMatchAttemptBody({ ...options, sourceSearches, searchSources, stagePlatform: platform });
-    for (const year of selected.seasonYears || []) seasonYears.add(year);
-    exactSeasonYear ||= Boolean(selected.exactSeasonYear);
-    if (selected.seasonYearFallback) {
-      seasonYearMatch ||= selected;
-      continue;
+  for (let stageIndex = 0; stageIndex < stages.length; stageIndex++) {
+    const stage = stages[stageIndex];
+    if (stageIndex > 0) log('info', '[system] [match-type] 类型策略首阶段未命中，进入补充平台组搜索');
+    for (const platform of stage.platformOrder) {
+      if (options.collectionRace?.ugcMatched) break;
+      const members = new Set(String(platform || '').split(/[&＆]/).map(canonicalPlatformName).filter(Boolean));
+      // The final default pass only searches enabled sources not covered by earlier groups.
+      const searchSources = globals.sourceOrderArr.filter(source => {
+        if (stage.excludedSources.has(source)) return false;
+        if (stage.onlySources && !stage.onlySources.has(source)) return false;
+        return platform ? members.has(source) : !searchedSources.has(source);
+      });
+      const scope = searchSources.join(',');
+      if (!searchSources.length || visitedScopes.has(scope)) continue;
+      visitedScopes.add(scope);
+      searchSources.forEach(source => searchedSources.add(source));
+      const label = platform || '其余启用来源';
+      log('info', `[system] [match-search] 开始平台组 ${label}，搜索来源: ${scope}`);
+      const selected = await executeMatchAttemptBody({ ...options, sourceSearches, searchSources, stagePlatform: platform });
+      for (const year of selected.seasonYears || []) seasonYears.add(year);
+      exactSeasonYear ||= Boolean(selected.exactSeasonYear);
+      if (selected.seasonYearFallback) {
+        seasonYearMatch ||= selected;
+        continue;
     }
     attempt = { ...selected, cacheWarning: selected.cacheWarning || attempt.cacheWarning };
     // 同名作品有歧义时先回到作品识别，不能让后续只有一个候选的平台绕过校验。
@@ -1748,6 +1832,7 @@ async function executeMatchAttempt(options) {
       return attempt;
     }
     log('info', `[system] [match-search] 平台组 ${label} 无可用匹配，继续下一组`);
+    }
   }
   if (seasonYearMatch && seasonYears.size === 1 && !exactSeasonYear) {
     log('info', `[system] [match] 已确认 S${options.season} 季目录，采用平台年份 ${candidateReleaseYear(seasonYearMatch.resAnime)}`);
@@ -2255,6 +2340,36 @@ async function matchAnimeWithTrace(url, req, clientIp) {
       return tmdbEpisodeHintPromise;
     };
 
+    let typePlatformPlanPromise = null;
+    const getTypePlatformPlanOnce = async (bypass) => {
+      if (bypass) return null;
+      if (!typePlatformPlanPromise) {
+        typePlatformPlanPromise = (async () => {
+          try {
+            const cls = await resolveRequestTypeClassification(tmdbIdentity?.title || originalTitle, {
+              year: originalYear, mediaType: requestMediaType, tmdbIdentity
+            });
+            const plan = buildTypePlatformPlan({
+              ...cls,
+              sourceOrder: globals.sourceOrderArr || [],
+              platformOrderArr: globals.platformOrderArr || [null],
+              animePlatformOrderRaw: globals.animePlatformOrder || '',
+              nonAnimeExcludedRaw: globals.nonAnimeExcludedPlatforms || '',
+              unknownMode: globals.typePlatformUnknownMode || 'all'
+            });
+            if (plan.applied) {
+              log('info', `[system] [match-type] 类型判定 ${plan.typeKind}(${plan.typeSource}) → ${plan.reason}`);
+            }
+            return plan;
+          } catch (error) {
+            log('warn', '[system] [match-type] 类型平台策略计算失败，回退默认平台顺序: ' + (error?.message || error));
+            return null;
+          }
+        })();
+      }
+      return typePlatformPlanPromise;
+    };
+
     const tryTitlePath = async ({ stage, title, preferAnimeId = null, preferSource = null, offsets = null, strictTargetTitle = false, mappedTitleSeason = false }) => {
       const normalizedTitle = normalizeMatchTitle(title);
       const pathKey = JSON.stringify([normalizedTitle, originalSeason, originalEpisode, preferAnimeId, preferSource, offsets, strictTargetTitle, mappedTitleSeason]);
@@ -2264,6 +2379,9 @@ async function matchAnimeWithTrace(url, req, clientIp) {
       }
       attemptedTitlePaths.add(pathKey);
       log('info', `[system] [match-waterfall] 尝试 ${stage}: ${normalizedTitle} S${originalSeason}E${originalEpisode}`);
+      // 仅在配置了类型策略时计算，未配置时零额外开销
+      const typePolicyEnabled = Boolean(globals.animePlatformOrder || globals.nonAnimeExcludedPlatforms);
+      const typePlatformPlan = typePolicyEnabled ? await getTypePlatformPlanOnce(Boolean(preferAnimeId || preferSource || preferredPlatform)) : null;
       const result = await traceMatchStep(log, stage, () => executeMatchAttempt({
         req,
         title: normalizedTitle,
@@ -2281,6 +2399,7 @@ async function matchAnimeWithTrace(url, req, clientIp) {
         tmdbIdentity,
         tmdbEpisodeHint,
         sourceSearches,
+        typePlatformPlan,
         strictTargetTitle, mappedTitleSeason,
         collectionContext: !strictTargetTitle && !preferAnimeId && !offsets ? collectionContext : null,
         collectionRace, aiContext

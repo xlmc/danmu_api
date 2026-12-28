@@ -825,6 +825,8 @@ export default class HongguoSource extends BaseSource {
     this.pendingCommentWindows = new Map();
     this.pendingSeriesDanmu = new Map();
     this.seriesDanmuCache = new Map();
+    this.episodeDanmuCache = new Map();
+    this.pendingEpisodeDanmu = new Map();
   }
 
   buildUrl(path, extraQuery = {}, apiHost = this.preferredApiHost, deviceId = this.preferredDeviceId) {
@@ -1378,24 +1380,44 @@ export default class HongguoSource extends BaseSource {
   }
 
   async getDanmuForEpisode(info) {
-    const durationMs = info.duration * 1000;
-    const comments = [];
-    const seenMarkers = new Set();
-    let startMs = 0;
-    let cursor = "";
-    const maxRequests = Math.max(1, Math.ceil(durationMs / COMMENT_WINDOW_MS) + 5);
-    for (let requestIndex = 0; requestIndex < maxRequests; requestIndex++) {
-      const marker = `${startMs}:${cursor}`;
-      if (seenMarkers.has(marker)) break;
-      seenMarkers.add(marker);
-      const page = await this.fetchCommentWindow(info, startMs, cursor);
-      comments.push(...page.comments);
-      if (durationMs && page.nextStart >= durationMs) break;
-      if (!page.hasMore && !durationMs) break;
-      startMs = page.nextStart;
-      cursor = page.cursor;
+    const cacheTtlMs = Math.max(1, Number(globals.commentCacheMinutes) || 3) * 60_000;
+    const cacheKey = `${info.seriesId || ''}:${info.vid || ''}:${Number(info.duration) || 0}`;
+    const cached = this.episodeDanmuCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp <= cacheTtlMs) {
+      this.episodeDanmuCache.delete(cacheKey);
+      this.episodeDanmuCache.set(cacheKey, cached);
+      return [...cached.comments];
     }
-    return comments;
+    if (cached) this.episodeDanmuCache.delete(cacheKey);
+    const running = this.pendingEpisodeDanmu.get(cacheKey);
+    if (running) return (await running).slice();
+
+    const task = (async () => {
+      const durationMs = info.duration * 1000;
+      const comments = [];
+      const seenMarkers = new Set();
+      let startMs = 0;
+      let cursor = "";
+      const maxRequests = Math.max(1, Math.ceil(durationMs / COMMENT_WINDOW_MS) + 5);
+      for (let requestIndex = 0; requestIndex < maxRequests; requestIndex++) {
+        const marker = `${startMs}:${cursor}`;
+        if (seenMarkers.has(marker)) break;
+        seenMarkers.add(marker);
+        const page = await this.fetchCommentWindow(info, startMs, cursor);
+        comments.push(...page.comments);
+        if (durationMs && page.nextStart >= durationMs) break;
+        if (!page.hasMore && !durationMs) break;
+        startMs = page.nextStart;
+        cursor = page.cursor;
+      }
+      this.episodeDanmuCache.set(cacheKey, { comments, timestamp: Date.now() });
+      while (this.episodeDanmuCache.size > 1500) {
+        this.episodeDanmuCache.delete(this.episodeDanmuCache.keys().next().value);
+      }
+      return comments;
+    })().finally(() => this.pendingEpisodeDanmu.delete(cacheKey));
+    this.pendingEpisodeDanmu.set(cacheKey, task);
+    return (await task).slice();
   }
 
   async getSeriesDanmu(seriesId) {
@@ -1424,7 +1446,8 @@ export default class HongguoSource extends BaseSource {
         return episodeTask;
       });
       let completed = 0;
-      const groupedResults = await mapWithConcurrency(episodeTasks, COMMENT_CONCURRENCY, async ({ episode, offsetMs }) => {
+      const concurrency = Math.max(1, Math.min(16, Number(globals.hongguoCommentConcurrency) || 6));
+      const groupedResults = await mapWithConcurrency(episodeTasks, concurrency, async ({ episode, offsetMs }) => {
         if (episode.commentCount === 0) {
           completed++;
           log("info", `[Hongguo] 全集弹幕进度 ${completed}/${episodeTasks.length}: 第${episode.index || completed}集明确无弹幕，已跳过`);

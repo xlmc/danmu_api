@@ -409,129 +409,128 @@ function checkLatestVersion() {
 }
 
 // 切换导航
-function switchSection(section, event = null) {
-    // 点击已激活的"配置预览"时返回总览
-    if (section === 'preview' && document.getElementById('preview-section').classList.contains('active')) {
-        if (typeof resetToPreviewOverview === 'function') resetToPreviewOverview();
-        return;
+function switchSection(section, event = null, subTab = null) {
+    // 兼容旧的「配置预览」入口：并入系统配置二级标签，函数与容器 id 保持不变
+    if (section === 'preview') {
+        return switchSection('env', event, 'preview');
     }
 
     if (section === 'logs' || section === 'env') {
-        let _reverseProxy = customBaseUrl; // 使用全局配置
-
-        // 获取URL路径并提取token
+        const _reverseProxy = customBaseUrl;
         let urlPath = window.location.pathname;
-        if(_reverseProxy) {
-            // 严谨地移除BaseUrl中的path部分
+        if (_reverseProxy) {
             try {
-                // 如果_reverseProxy包含完整URL，提取pathname
-                // 如果只是相对路径，直接使用
-                let proxyPath = _reverseProxy.startsWith('http')
-                    ? new URL(_reverseProxy).pathname
-                    : _reverseProxy;
-
-                // 确保移除尾部斜杠，防止匹配失败
-                if (proxyPath.endsWith('/')) {
-                    proxyPath = proxyPath.slice(0, -1);
-                }
-
-                if(proxyPath && urlPath.startsWith(proxyPath)) {
-                    urlPath = urlPath.substring(proxyPath.length);
-                }
-            } catch(e) {
-                console.error("解析反代路径失败", e);
-            }
+                let proxyPath = _reverseProxy.startsWith('http') ? new URL(_reverseProxy).pathname : _reverseProxy;
+                if (proxyPath.endsWith('/')) proxyPath = proxyPath.slice(0, -1);
+                if (proxyPath && urlPath.startsWith(proxyPath)) urlPath = urlPath.substring(proxyPath.length);
+            } catch (e) { console.error("解析反代路径失败", e); }
         }
-
         const pathParts = urlPath.split('/').filter(part => part !== '');
         const urlToken = pathParts.length > 0 ? pathParts[0] : '';
-        // 服务端在打开页面时已注入当前 TOKEN（currentToken），地址里不必再带
         const accessToken = urlToken || currentToken;
-
-        // 检查是否已有可用token
         if (!tokenAuthDisabled && !accessToken && originalToken !== "87654321") {
-            // 提示用户需要在URL中配置TOKEN
             setTimeout(() => {
-                // 获取当前页面的协议、主机和端口
                 const protocol = window.location.protocol;
                 const host = window.location.host;
-
-                // 构造显示的BaseUrl，确保是绝对路径
-                let displayBase;
-                if (_reverseProxy) {
-                    displayBase = _reverseProxy.startsWith('http')
-                        ? _reverseProxy
-                        : (protocol + '//' + host + _reverseProxy);
-                } else {
-                    displayBase = protocol + '//' + host;
-                }
-
-                if (displayBase.endsWith('/')) {
-                    displayBase = displayBase.slice(0, -1);
-                }
-
-                // 根据section类型显示不同的token提示
-                const tokenType = 'TOKEN';
-                customAlert('请在URL中配置相应的' + tokenType + '以访问此功能！\\n\\n访问方式：' + displayBase + '/{' + tokenType + '}');
+                let displayBase = _reverseProxy ? (_reverseProxy.startsWith('http') ? _reverseProxy : (protocol + '//' + host + _reverseProxy)) : (protocol + '//' + host);
+                if (displayBase.endsWith('/')) displayBase = displayBase.slice(0, -1);
+                customAlert('请在URL中配置相应的TOKEN以访问此功能！\\n\\n访问方式：' + displayBase + '/{TOKEN}');
             }, 100);
             return;
         }
-
-        // 系统配置和播放器使用同一个 TOKEN。
-        if (section === 'env') {
-            // 检查部署平台配置
+        if (section === 'env' && typeof checkConfigPermission === 'function') {
             checkConfigPermission().then(result => {
-                if (!result.success) {
-                    // 如果配置检查不通过，只显示提示，不切换页面
-                    setTimeout(() => {
-                        customAlert(result.message);
-                    }, 100);
+                if (!result || !result.success) {
+                    setTimeout(() => { customAlert(result ? result.message : '无权访问系统配置'); }, 100);
                 } else {
-                    // 如果配置检查通过，才切换到env页面
-                    document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
-                    document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-
-                    document.getElementById(\`\${section}-section\`).classList.add('active');
-                    // 在异步回调中使用传入的event参数来设置按钮的active状态
-                    if (event && event.target) {
-                        event.target.classList.add('active');
-                    }
-
-                    addLog(\`切换到\${section === 'env' ? '环境变量' : section === 'preview' ? '配置预览' : section === 'logs' ? '日志查看' : '配置预览'}模块\`, 'info');
+                    performSectionSwitch('env', event, subTab);
                 }
             });
-        } else {
-            document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
-            document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-
-            document.getElementById(\`\${section}-section\`).classList.add('active');
-            if (event && event.target) {
-                event.target.classList.add('active');
-            }
-
-            addLog(\`切换到\${section === 'env' ? '环境变量' : section === 'preview' ? '配置预览' : section === 'logs' ? '日志查看' : '配置预览'}模块\`, 'info');
-
-            // 如果切换到日志查看页面，则立即刷新日志
-            if (section === 'logs') {
-                if (typeof fetchRealLogs === 'function') {
-                    fetchRealLogs();
-                }
-            }
+            return;
         }
-    } else {
-        // 对于非受保护页面（如配置预览），正常切换
-        document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
-        document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-
-        document.getElementById(\`\${section}-section\`).classList.add('active');
-        if (event && event.target) {
-            event.target.classList.add('active');
-        }
-
-        addLog(\`切换到\${section === 'env' ? '环境变量' : section === 'preview' ? '配置预览' : section === 'logs' ? '日志查看' : section === 'dashboard' ? '信息汇总' : '配置预览'}模块\`, 'info');
     }
+    performSectionSwitch(section, event, subTab);
 }
 
+function performSectionSwitch(section, event, subTab) {
+    const sectionEl = document.getElementById(section + '-section');
+    if (!sectionEl) return;
+    document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+    document.querySelectorAll('.nav-btn').forEach(b => {
+        b.classList.remove('active');
+        if (b.hasAttribute('aria-selected')) b.setAttribute('aria-selected', 'false');
+    });
+    sectionEl.classList.add('active');
+    const targetNavBtn = document.querySelector('.nav-btn[data-section="' + section + '"]') ||
+        (event && event.target && event.target.closest ? event.target.closest('.nav-btn') : null);
+    if (targetNavBtn) {
+        targetNavBtn.classList.add('active');
+        if (targetNavBtn.hasAttribute('aria-selected')) targetNavBtn.setAttribute('aria-selected', 'true');
+    }
+
+    const labels = { dashboard: '运行概览', platform: '平台策略', logs: '日志查看', env: '系统配置' };
+    addLog('切换到' + (labels[section] || section) + '模块', 'info');
+
+    if (section === 'dashboard' && typeof dashOnDashboardActivated === 'function') {
+        try { dashOnDashboardActivated(); } catch (e) { console.error(e); }
+    } else if (section === 'platform' && typeof ensurePlatformStrategyLoaded === 'function') {
+        try { ensurePlatformStrategyLoaded(); } catch (e) { console.error(e); }
+    } else if (section === 'logs' && typeof fetchRealLogs === 'function') {
+        try { fetchRealLogs(); } catch (e) { console.error(e); }
+    } else if (section === 'env') {
+        switchEnvSubTab(subTab === 'preview' ? 'preview' : 'edit');
+    }
+    try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (e) {}
+}
+
+// 系统配置页内二级切换：配置编辑 / 配置预览（preview.js 仍负责渲染 #preview-section 内容）
+function switchEnvSubTab(tab) {
+    const isPreview = tab === 'preview';
+    const editPane = document.getElementById('env-edit-pane');
+    const previewPane = document.getElementById('env-preview-pane');
+    const editBtn = document.getElementById('env-subtab-edit');
+    const previewBtn = document.getElementById('env-subtab-preview');
+    if (editPane) editPane.hidden = isPreview;
+    if (previewPane) previewPane.hidden = !isPreview;
+    if (editBtn) {
+        editBtn.classList.toggle('active', !isPreview);
+        editBtn.setAttribute('aria-selected', String(!isPreview));
+    }
+    if (previewBtn) {
+        previewBtn.classList.toggle('active', isPreview);
+        previewBtn.setAttribute('aria-selected', String(isPreview));
+    }
+    try {
+        if (isPreview && typeof renderPreview === 'function') {
+            Promise.resolve(renderPreview()).catch(function () {});
+        } else if (!isPreview && typeof renderEnvList === 'function') {
+            renderEnvList();
+        }
+    } catch (e) { console.error(e); }
+}
+
+// 页头主题下拉切换：本地立即生效并持久化，鉴权通过时后台同步 UI_THEME
+function handleHeaderThemeChange(theme) {
+    if (typeof applyTheme !== 'function') return;
+    const selected = applyTheme(theme);
+    if (typeof storeTheme === 'function') storeTheme(selected);
+    const label = (typeof UI_THEMES !== 'undefined' && UI_THEMES[selected]) ? UI_THEMES[selected] : selected;
+    const canSave = typeof checkAccessToken === 'function' ? checkAccessToken() : false;
+    if (canSave && typeof saveImportedConfigValue === 'function') {
+        saveImportedConfigValue('UI_THEME', selected).then(function (result) {
+            if (result && result.success) {
+                if (typeof updateLocalImportedConfig === 'function') updateLocalImportedConfig('UI_THEME', selected);
+                if (typeof psToast === 'function') psToast('主题已切换为「' + label + '」并同步保存', 'success');
+            } else if (typeof psToast === 'function') {
+                psToast('已切换为「' + label + '」（本机已生效，服务端未同步）', 'warn');
+            }
+        }).catch(function () {
+            if (typeof psToast === 'function') psToast('已切换为「' + label + '」（本机已保存）', 'info');
+        });
+    } else if (typeof psToast === 'function') {
+        psToast('已切换为「' + label + '」（保存在当前浏览器）', 'success');
+    }
+}
 // 切换类别
 function switchCategory(category) {
     currentCategory = category;
@@ -589,8 +588,10 @@ async function init() {
         checkLatestVersion();
         // 从API获取配置信息
         const config = await fetchAndSetConfig();
-
-
+        if (typeof dashUpdateHeaderOnline === 'function') dashUpdateHeaderOnline(true, '在线');
+        if (config && typeof psInitFromConfig === 'function') {
+            try { psInitFromConfig(config); } catch (e) { console.error(e); }
+        }
 
         // 检查访问令牌
         checkAndHandleToken();
@@ -621,6 +622,11 @@ async function init() {
 
         // 即使初始化失败，也要尝试获取日志
         fetchRealLogs();
+    } finally {
+        // 运行概览自包含：即使配置接口失败也会按真实状态显示占位与错误提示并启动可见性轮询
+        if (typeof initDashboardHome === 'function') {
+            try { initDashboardHome(); } catch (e) { console.error(e); }
+        }
     }
 }
 
@@ -705,11 +711,17 @@ function toggleColorScheme() {
 }
 
 function updateColorSchemeToggle() {
-    const btn = document.getElementById('theme-corner-toggle');
-    if (!btn) return;
     const scheme = document.body.dataset.colorScheme || 'light';
-    btn.innerHTML = uiIcon(scheme === 'dark' ? 'sun' : 'moon');
-    btn.title = scheme === 'dark' ? '切换浅色模式' : '切换暗色模式';
+    const btn = document.getElementById('theme-corner-toggle');
+    if (btn) {
+        btn.innerHTML = uiIcon(scheme === 'dark' ? 'sun' : 'moon');
+        btn.title = scheme === 'dark' ? '切换浅色模式' : '切换暗色模式';
+    }
+    const labeledBtn = document.getElementById('color-scheme-toggle');
+    if (labeledBtn) {
+        labeledBtn.innerHTML = uiIcon(scheme === 'dark' ? 'moon' : 'sun') + '<span>' + (scheme === 'dark' ? '深色模式' : '浅色模式') + '</span>';
+        labeledBtn.title = '当前：' + (scheme === 'dark' ? '深色模式' : '浅色模式') + '，点击切换';
+    }
 }
 
 // ===== 共享弹幕词库 =====
