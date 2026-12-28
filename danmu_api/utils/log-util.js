@@ -1,6 +1,7 @@
 import { globals } from '../configs/globals.js';
 import { getMatchTracePrefix } from './match-trace-util.js';
 import { getLogMetadata, normalizeLogSource } from './log-metadata-util.js';
+import { observeLogForStats } from './stats-util.js';
 
 let logSequence = 0;
 const logSession = Date.now().toString(36);
@@ -15,7 +16,7 @@ export function logEvent(level, event, message, data = {}) {
 export function log(level, ...args) {
   const metadataArg = args.at(-1);
   const event = metadataArg?.__logEvent;
-  if (event) args.pop();
+  if (event) { args.pop(); observeLogForStats(event, metadataArg.data || {}); }
   // 根据日志级别决定是否输出
   const levels = { error: 0, warn: 1, info: 2, debug: 3 };
   const currentLevelValue = levels[globals.logLevel] ?? 1;

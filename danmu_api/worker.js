@@ -12,7 +12,8 @@ import { cleanupExpiredIPs, findUrlById, getCommentCache } from "./utils/cache-u
 import { getBangumi, matchAnime, searchAnime, searchEpisodes } from "./apis/player-api.js";
 
 import { getFongmiDanmaku } from "./apis/clients/fongmi-api.js";
-import { handleConfig, handleUI, handleLogs, handleClearLogs, handleClearCache, handleCacheAnimes, handleRemoteMappingLogs, handleRemoteMappingRefresh, handleRemoteAutoMatchMappingRefresh } from "./apis/system-api.js";
+import { handleConfig, handleStats, handleUI, handleLogs, handleClearLogs, handleClearCache, handleCacheAnimes, handleRemoteMappingLogs, handleRemoteMappingRefresh, handleRemoteAutoMatchMappingRefresh } from "./apis/system-api.js";
+import { recordApiRequest } from "./utils/stats-util.js";
 
 import { handleSetEnv, handleAddEnv, handleDelEnv } from './apis/env-api.js';
 
@@ -61,6 +62,7 @@ async function handleRequestBody(req, env, deployPlatform, clientIp) {
     return jsonResponse({ errorCode: 401, success: false, errorMessage: 'Unauthorized' }, 401);
   }
   path = auth.path;
+  recordApiRequest(path);
   await initializePersistentCaches();
 
   // 兼容部分客户端将自定义弹幕短地址再次拼接官方完整路径的情况
@@ -75,11 +77,16 @@ async function handleRequestBody(req, env, deployPlatform, clientIp) {
     return handleConfig();
   }
 
+  // GET /api/stats - 获取真实运行统计与源健康（需 token）
+  if (path === "/api/stats" && method === "GET") {
+    return handleStats();
+  }
+
   if (!isLogReadRequest) log("debug", `[system] [server] ${path}`);
 
   // 智能处理API路径前缀，确保最终有一个正确的 /api/v2
   if (path !== "/" && path !== "/danmaku" && path !== "/api/logs" && !path.startsWith('/api/env') && !path.startsWith('/api/cache')
-    && !path.startsWith('/api/cookie') && !path.startsWith('/api/config')
+    && !path.startsWith('/api/cookie') && !path.startsWith('/api/config') && !path.startsWith('/api/stats')
     && !path.startsWith('/api/title-mapping') && !path.startsWith('/api/auto-match-mapping')) {
       log("debug", `[system] [path check] Starting path normalization for: "${path}"`);
       const pathBeforeCleanup = path; // 保存清理前的路径检查是否修改
@@ -103,7 +110,7 @@ async function handleRequestBody(req, env, deployPlatform, clientIp) {
       const pathBeforePrefixCheck = path;
       if (!path.startsWith('/api/v2') && path !== '/' && !path.startsWith('/api/logs')
         && !path.startsWith('/api/env') && !path.startsWith('/api/cache')
-        && !path.startsWith('/api/cookie') && !path.startsWith('/api/config')
+        && !path.startsWith('/api/cookie') && !path.startsWith('/api/config') && !path.startsWith('/api/stats')
         && !path.startsWith('/api/title-mapping') && !path.startsWith('/api/auto-match-mapping')) {
           if (path.startsWith('/v2/') || path === '/v2') {
               log("debug", `[system] [path check] Path is missing /api prefix. Adding /api...`);

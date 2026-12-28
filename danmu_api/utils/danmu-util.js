@@ -486,23 +486,40 @@ export function filterDanmusByBlockedNames(danmus, names, options = {}) {
   };
 }
 
+const BLOCKED_RULE_CACHE = new Map();
+
+function getCompiledBlockedRules(blockedWords) {
+  const key = String(blockedWords ?? '');
+  const hit = BLOCKED_RULE_CACHE.get(key);
+  if (hit) {
+    BLOCKED_RULE_CACHE.delete(key);
+    BLOCKED_RULE_CACHE.set(key, hit);
+    return hit;
+  }
+  const regexArray = splitBlockedWords(key).map(parseBlockedWord);
+  const ruleLabels = regexArray.map(r => r.toString());
+  const entry = { regexArray, ruleLabels, ruleSummary: ruleLabels.join(' , ') };
+  BLOCKED_RULE_CACHE.set(key, entry);
+  while (BLOCKED_RULE_CACHE.size > 8) BLOCKED_RULE_CACHE.delete(BLOCKED_RULE_CACHE.keys().next().value);
+  return entry;
+}
+
 export function filterDanmusByBlockedWords(danmus, blockedWords = globals.blockedWords) {
   if (!Array.isArray(danmus) || !danmus.length) return Array.isArray(danmus) ? danmus : [];
   // =====================
   // 屏蔽词过滤（含生效诊断日志）
   // =====================
   // 屏蔽词仅支持纯文本词与 /regex/flags，不再解析人名或地区前缀。
-  const regexArray = splitBlockedWords(blockedWords).map(parseBlockedWord);
+  const { regexArray, ruleLabels, ruleSummary } = getCompiledBlockedRules(blockedWords);
 
-  // [诊断1] 解析阶段：确认规则是否正确加载
+  // [诊断1] 解析阶段：仅在规则内容变化时打印全量规则串，避免每次请求拼接超长日志。
+  const ruleKey = String(blockedWords ?? '');
   if (regexArray.length === 0) {
-    if (blockedWords && blockedWords.trim() !== '') {
+    if (blockedWords && String(blockedWords).trim() !== '') {
       log("warn", `[system] [danmu] [blocked-words] ❌ 已配置屏蔽词但未解析出有效规则，本次不会过滤任何弹幕！原始配置: ${JSON.stringify(blockedWords)}`);
-    } else {
-      log("info", `[system] [danmu] [blocked-words] 未配置屏蔽词(BLOCKED_WORDS 为空)，跳过过滤`);
     }
-  } else {
-    const ruleSummary = regexArray.map(r => r.toString()).join(' , ');
+  } else if (getCompiledBlockedRules.lastLoggedKey !== ruleKey) {
+    getCompiledBlockedRules.lastLoggedKey = ruleKey;
     log("info", `[system] [danmu] [blocked-words] 规则解析成功: 共 ${regexArray.length} 条规则 [ ${ruleSummary} ]`);
   }
 
@@ -514,7 +531,7 @@ export function filterDanmusByBlockedWords(danmus, blockedWords = globals.blocke
       if (regexArray[i].test(item.m)) { // 针对 `m` 字段进行匹配
         ruleHitCounts[i]++;
         if (blockedSamples.length < 3) {
-          blockedSamples.push(`「${String(item.m).slice(0, 30)}」← ${regexArray[i].toString()}`);
+          blockedSamples.push(`「${String(item.m).slice(0, 30)}」← ${ruleLabels[i]}`);
         }
         return false;
       }
@@ -527,7 +544,7 @@ export function filterDanmusByBlockedWords(danmus, blockedWords = globals.blocke
   if (regexArray.length > 0) {
     if (removedCount > 0) {
       const hitSummary = regexArray
-        .map((r, i) => ({ rule: r.toString(), count: ruleHitCounts[i] }))
+        .map((r, i) => ({ rule: ruleLabels[i], count: ruleHitCounts[i] }))
         .filter(x => x.count > 0)
         .map(x => `${x.rule} ×${x.count}`)
         .join(', ');

@@ -61,6 +61,11 @@ function applyTheme(theme) {
 
     const label = document.getElementById('theme-current-label');
     if (label) label.textContent = 'UI_THEME · ' + UI_THEMES[selectedTheme];
+    const headerSelect = document.getElementById('header-theme-select');
+    if (headerSelect && headerSelect.value !== selectedTheme) headerSelect.value = selectedTheme;
+    document.querySelectorAll('[data-theme-swatch]').forEach(dot => {
+        dot.classList.toggle('active', dot.dataset.themeSwatch === selectedTheme);
+    });
     if (typeof updateColorSchemeToggle === 'function') updateColorSchemeToggle();
     return selectedTheme;
 }
@@ -2941,10 +2946,22 @@ async function startBilibiliQRLogin() {
             biliBiliQRKey = result.data.qrcode_key;
             const qrUrl = result.data.url;
 
-            qrCode.innerHTML = '<img src="https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=' + encodeURIComponent(qrUrl) + '" alt="二维码">';
+            // 内网离线兼容：不引用外网二维码生成图片，提供扫码链接复制与跳转
+            const safeQrUrl = String(qrUrl || '');
+            qrCode.innerHTML = '<div style="padding:12px 14px;border:1px solid var(--theme-border);border-radius:12px;background:var(--theme-panel-bg);font-size:12px;line-height:1.6;width:100%;text-align:left;">' +
+                '<div style="font-weight:600;margin-bottom:6px;">扫码登录链接（内网离线不加载外部二维码图）</div>' +
+                '<div style="word-break:break-all;color:var(--theme-muted);margin-bottom:10px;"></div>' +
+                '<div style="display:flex;gap:8px;flex-wrap:wrap;"><button type="button" class="btn btn-primary btn-sm" id="bili-copy-qr-btn">复制链接</button>' +
+                '<a class="btn btn-secondary btn-sm" id="bili-open-qr-link" target="_blank" rel="noopener noreferrer" style="text-decoration:none;display:inline-flex;align-items:center;">打开链接</a></div></div>';
+            const urlBox = qrCode.querySelector('div div:nth-child(2)');
+            if (urlBox) urlBox.textContent = safeQrUrl;
+            const copyBtn = document.getElementById('bili-copy-qr-btn');
+            if (copyBtn) copyBtn.onclick = function() { fallbackCopy(safeQrUrl, function() { uiSetStatus(qrStatus, 'check-circle', '链接已复制'); }); };
+            const openLink = document.getElementById('bili-open-qr-link');
+            if (openLink) openLink.href = safeQrUrl;
             qrCode.style.display = 'block';
             qrLoading.style.display = 'none';
-            qrStatus.textContent = '请使用 Bilibili APP 扫描';
+            qrStatus.textContent = '复制链接到支持扫码的工具生成二维码，用 Bilibili APP 扫码';
 
             startBiliQRCheck();
         } else {

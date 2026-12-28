@@ -1,5 +1,6 @@
 import { BLOCKED_WORD_PRESETS, migrateLegacyBlockedWords, LEGACY_BLOCKED_WORD_KEYS } from '../utils/blocked-word-presets.js';
 import { canonicalPlatformGroup, canonicalPlatformName } from '../utils/platform-util.js';
+import { deriveAutoPlatformGroups } from '../utils/platform-policy-util.js';
 /**
  * 环境变量管理模块
  * 提供获取和设置环境变量的函数，支持 NAS Node/Docker
@@ -187,8 +188,19 @@ export class Envs {
    * 支持单个平台或通过&连接的组合平台（如 bilibili&youku）
    * @returns {Array} 平台排序数组
    */
-  static resolvePlatformOrder() {
+  static resolvePlatformOrder(sourceOrderArr = null, mergeSourcePairs = null) {
     const rawOrder = this.get('PLATFORM_ORDER', '', 'string');
+
+    // 'auto'：跟随合并组顺序 + SOURCE_ORDER 剩余启用源，一处分组设置即可，无需手抄第二遍。
+    if (String(rawOrder).trim().toLowerCase() === 'auto') {
+      const orderArr = deriveAutoPlatformGroups({
+        sourceOrder: sourceOrderArr || this.resolveSourceOrder(),
+        mergeSourcePairs: mergeSourcePairs || this.resolveMergeSourcePairs(),
+        allowed: this.ALLOWED_PLATFORMS
+      });
+      this.accessedEnvVars.set('PLATFORM_ORDER', orderArr);
+      return orderArr.length > 0 ? [...orderArr, null] : [null];
+    }
 
     const orderArr = rawOrder
       .split(',')
@@ -562,9 +574,14 @@ export class Envs {
       'YOUKU_CONCURRENCY': { category: 'source', type: 'number', description: '优酷并发配置，默认8', min: 1, max: 16 },
       'TENCENT_CONCURRENCY': { category: 'source', type: 'number', description: '腾讯弹幕分片并发数，默认100，范围1-200', min: 1, max: 200 },
       'IQIYI_CONCURRENCY': { category: 'source', type: 'number', description: '爱奇艺弹幕分片并发数，默认100，范围1-200', min: 1, max: 200 },
+      'HONGGUO_COMMENT_CONCURRENCY': { category: 'source', type: 'number', description: '红果全集弹幕逐集抓取并发数，默认6，范围1-16（单集分片仍按窗口串行）', min: 1, max: 16 },
 
       // 匹配配置
-      'PLATFORM_ORDER': { category: 'match', type: 'multi-select', options: this.ALLOWED_PLATFORMS, description: '自动匹配的平台组搜索与选择顺序：逗号分组，按组依次执行；& 连接同组并发来源。有有效季集匹配就停止，不启动后续组；全部未命中才搜索其余启用源。\n示例：tencent&youku,hongguo。只搜索 SOURCE_ORDER 已启用的来源。\n& 本身不启用弹幕合并，实际合并由 MERGE_SOURCE_PAIRS / CUSTOM_MERGE_RULES 控制。指定平台或手动选择优先。' },
+      'PLATFORM_ORDER': { category: 'match', type: 'multi-select', options: this.ALLOWED_PLATFORMS, description: '自动匹配的平台组搜索与选择顺序：逗号分组，按组依次执行；填 auto 可自动跟随 MERGE_SOURCE_PAIRS 组序并接上 SOURCE_ORDER 剩余源；& 连接同组并发来源。有有效季集匹配就停止，不启动后续组；全部未命中才搜索其余启用源。\n示例：tencent&youku,hongguo。只搜索 SOURCE_ORDER 已启用的来源。\n& 本身不启用弹幕合并，实际合并由 MERGE_SOURCE_PAIRS / CUSTOM_MERGE_RULES 控制。指定平台或手动选择优先。' },
+      'ANIME_PLATFORM_ORDER': { category: 'match', type: 'multi-select', options: this.ALLOWED_PLATFORMS, description: '【按类型选平台】识别为动漫/番剧时优先使用的平台组顺序（格式同 PLATFORM_ORDER，逗号分组、& 组内并发）。留空则跟随 PLATFORM_ORDER。末尾仍兜底其余启用源；手动指定平台或映射规则优先。' },
+      'NON_ANIME_EXCLUDED_PLATFORMS': { category: 'match', type: 'multi-select', options: this.ALLOWED_PLATFORMS, description: '【按类型选平台】识别为普通非动漫剧集（国产剧/电视剧/综艺/短剧等）时不搜索的平台，逗号分隔，如 bahamut,dongmanguo,jcy。留空则不排除。未知类型默认不受影响。' },
+      'TYPE_PLATFORM_UNKNOWN_MODE': { category: 'match', type: 'select', options: ['all', 'two-stage'], description: '类型无法确认时的平台策略：all=保持全量搜索（保守不漏弹幕）；two-stage=先搜未排除的主源组，未命中再补搜 NON_ANIME_EXCLUDED_PLATFORMS 中的平台。' },
+      'ANIME_PERSON_FILTER_BUDGET_MS': { category: 'danmu', type: 'number', min: 1000, max: 15000, description: '动漫弹幕人物过滤最长等待毫秒数（默认3000）。动漫在拿到首批演员/角色名单后即开始过滤，其余来源后台补齐，避免整批等满12秒。' },
       'ANIME_TITLE_FILTER': { category: 'match', type: 'text', description: '剧名过滤规则' },
       'EPISODE_TITLE_FILTER': { category: 'match', type: 'text', description: '剧集标题过滤规则' },
       'ENABLE_ANIME_EPISODE_FILTER': { category: 'match', type: 'boolean', description: '控制手动搜索的时候是否根据ANIME_TITLE_FILTER进行剧名过滤以及根据EPISODE_TITLE_FILTER进行集标题过滤' },
@@ -617,12 +634,16 @@ export class Envs {
       'LOG_LEVEL': { category: 'system', type: 'select', options: ['debug', 'info', 'warn', 'error'], description: '日志级别配置' },
     };
 
+    const resolvedSourceOrder = this.resolveSourceOrder();
+    const resolvedMergeSourcePairs = this.resolveMergeSourcePairs();
+    const resolvedPlatformOrder = this.resolvePlatformOrder(resolvedSourceOrder, resolvedMergeSourcePairs);
+
     return {
       allowedPlatforms: this.ALLOWED_PLATFORMS,
       token: this.get('TOKEN', '87654321', 'string', true), // token，默认为87654321
       tokenAuthDisabled: this.get('TOKEN_AUTH_DISABLED', false, 'boolean'), // 是否关闭 TOKEN 鉴权
-      sourceOrderArr: this.resolveSourceOrder(), // 源排序
-      mergeSourcePairs: this.resolveMergeSourcePairs(), // 源合并配置，用于将源合并获取
+      sourceOrderArr: resolvedSourceOrder, // 源排序
+      mergeSourcePairs: resolvedMergeSourcePairs, // 源合并配置，用于将源合并获取
       customMergeRules: this.resolveCustomMergeRules(), // 合并映射表，用于自定义源合并行为。
       bilibliCookie: this.get('BILIBILI_COOKIE', '', 'string', true), // b站cookie
       // 发布流程通过 build-arg 注入的自用版本（形如 xdanmu-v0.60）；页头「当前版本」使用，未注入时回退上游版本号
@@ -632,7 +653,12 @@ export class Envs {
       youkuConcurrency: Math.min(this.get('YOUKU_CONCURRENCY', 8, 'number'), 16), // 优酷并发配置
       tencentConcurrency: Math.min(200, Math.max(1, Math.floor(this.get('TENCENT_CONCURRENCY', 100, 'number')))),
       iqiyiConcurrency: Math.min(200, Math.max(1, Math.floor(this.get('IQIYI_CONCURRENCY', 100, 'number')))),
-      platformOrderArr: this.resolvePlatformOrder(), // 自动匹配优选平台
+      platformOrderArr: resolvedPlatformOrder, // 自动匹配优选平台（PLATFORM_ORDER='auto' 时已派生具体分组）
+      animePlatformOrder: this.get('ANIME_PLATFORM_ORDER', '', 'string'),
+      nonAnimeExcludedPlatforms: this.get('NON_ANIME_EXCLUDED_PLATFORMS', '', 'string'),
+      typePlatformUnknownMode: ['all', 'two-stage'].includes(this.get('TYPE_PLATFORM_UNKNOWN_MODE', 'all', 'string')) ? this.get('TYPE_PLATFORM_UNKNOWN_MODE', 'all', 'string') : 'all',
+      animePersonFilterBudgetMs: Math.max(1000, Math.min(15000, this.get('ANIME_PERSON_FILTER_BUDGET_MS', 3000, 'number'))),
+      hongguoCommentConcurrency: Math.max(1, Math.min(16, Math.floor(this.get('HONGGUO_COMMENT_CONCURRENCY', 6, 'number')))),
       animeTitleFilter: this.resolveAnimeTitleFilter(), // 剧名正则过滤
       episodeTitleFilter: this.resolveEpisodeTitleFilter(), // 剧集标题正则过滤
       titleNoiseFilter: this.resolveTitleNoiseFilter(), // 剧名杂音清理规则

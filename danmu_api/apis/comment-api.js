@@ -8,6 +8,8 @@ import { buildUgcContext, createUgcLogger, ugcSupplement } from '../utils/bilibi
 import { jsonResponse, sourceLogContext } from '../utils/http-util.js';
 import { log } from '../utils/log-util.js';
 import { logEvent } from '../utils/log-util.js';
+import { recordDanmuReturned } from '../utils/stats-util.js';
+import { isAnimeWorkType, classifyByTitleMarkers } from '../utils/platform-policy-util.js';
 
 import { setLocalRedisKey } from "../utils/local-redis-util.js";
 import { setCommentCache, findAnimeIdByCommentId, findTitleById, findUrlById, getCommentCache, setPreferByAnimeId, setPreferForTitle, writeCacheToFile, getLastSearch, findAnimeTitleById, findIndexById, resolveEpisodeContextById } from "../utils/cache-util.js";
@@ -29,6 +31,15 @@ const PENDING_DANMAKU_REQUESTS = new Map();
 // TMDB 常只有 11~15 个演员、0 个角色），所以等首轮来源跑完再过滤。等待从请求开头算起，
 // 弹幕下载与人物查询并行，冷缓存首集最多多等十几秒，之后直接走本地人物缓存。
 const PERSON_FILTER_METADATA_OPTIONS = { budgetMs: 12000 };
+
+// 动漫首批演员/角色名单发布后即可先过滤，不必等满百度/维基多轮串行；国产剧保持等完整名单防漏演员。
+function personFilterOptionsForAnime(animeTitle, anime = null) {
+  const isAnime = anime?.tmdbIdentity?.isAnimation === true
+    || isAnimeWorkType(anime?.type || anime?.typeDescription)
+    || classifyByTitleMarkers(animeTitle) === 'anime';
+  if (isAnime) return { budgetMs: globals.animePersonFilterBudgetMs || 3000, awaitNames: true };
+  return PERSON_FILTER_METADATA_OPTIONS;
+}
 
 function latestCommentTime(comments) {
   return comments.reduce((max, item) => Math.max(max, parseFloat(item.p) || 0), 0);
@@ -98,7 +109,7 @@ async function filterDomesticComments(danmus, animeTitle, pendingMetadata = null
   if (!blockCelebrities || !Array.isArray(danmus) || danmus.length === 0) return danmus;
   let metadata = { actorNames: [], characterNames: [], names: [], status: 'unavailable' };
   if (blockCelebrities && animeTitle) {
-    metadata = await (pendingMetadata || getDomesticPersonMetadataForTitle(animeTitle, { ...PERSON_FILTER_METADATA_OPTIONS, ...filterIdentity(anime) }));
+    metadata = await (pendingMetadata || getDomesticPersonMetadataForTitle(animeTitle, { ...personFilterOptionsForAnime(animeTitle, anime), ...filterIdentity(anime) }));
     // 下载/补充弹幕期间名单可能已更新；这里只读最新快照，不再次等待网络。
     metadata = mergePersonMetadata(metadata, await getDomesticPersonMetadataForTitle(animeTitle, { cachedOnly: true, ...filterIdentity(anime) }));
   }
@@ -152,6 +163,7 @@ function shouldIncludeVideoDuration(queryFormat, includeDuration = false) {
 }
 
 function buildDanmuResponse(data, videoDuration = null) {
+  if (Array.isArray(data?.comments)) recordDanmuReturned(data.count ?? data.comments.length);
   if (videoDuration === null) return data;
   return { videoDuration, ...data };
 }
@@ -475,7 +487,7 @@ async function getCommentResponse(path, queryFormat, segmentFlag, clientIp, incl
 
   // 提前加载人物资料；过滤时等它跑完首轮来源，预算见 PERSON_FILTER_METADATA_OPTIONS。
   const pendingMetadata = !segmentFlag && animeTitle && await shouldBlockDomesticCelebrities(animeTitle)
-    ? getDomesticPersonMetadataForTitle(animeTitle, { ...PERSON_FILTER_METADATA_OPTIONS, ...filterIdentity(filterAnime) }) : null;
+    ? getDomesticPersonMetadataForTitle(animeTitle, { ...personFilterOptionsForAnime(animeTitle, filterAnime), ...filterIdentity(filterAnime) }) : null;
 
   // Duration must use the same per-source rules on cold and cached requests.
   const [, offsetSource, offsetEpisodeTitle] = shouldAttachDuration ? findAnimeIdByCommentId(commentId) : [];

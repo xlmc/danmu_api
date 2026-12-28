@@ -1,3 +1,15 @@
+## 平台策略统一与按剧集类型选源、首页真实概览与弹幕拉取提速
+
+- 平台只设一遍：`PLATFORM_ORDER=auto` 支持自动跟随合并组（按 `MERGE_SOURCE_PAIRS` 顺序先并发，再接上 `SOURCE_ORDER` 中未入合并组的剩余启用源，最后兜底其余源）；`PLATFORM_ORDER` 留空的旧默认 `[null]` 行为保持不变。首页新增「平台策略」标签页，用一个分组面板统一维护启用列表、组内顺序与 `&` 并发分组、合并开关（决定 `MERGE_SOURCE_PAIRS`）以及按剧集类型策略，一次点击同步保存对应 env，经 `globals.reInit()` 热更新即时生效，原有三个 env 手工指定仍然兼容。
+- 修复 Node 部署首次在页面保存 env 失败：原 `NodeHandler.updateConfigValue`/`delEnv` 在 `<root>/config/.env` 不存在时直接报 `.env not found`（NAS 因预置 `.env` 未触发），现改为不存在时自动从 `config/.env.example` 等模板复制初始化后再写入/删除。
+- 按剧集类型选弹幕平台（默认不配置即不启用，零行为变化）：新增 `ANIME_PLATFORM_ORDER`（动漫/番剧专用平台组顺序）、`NON_ANIME_EXCLUDED_PLATFORMS`（非动漫剧集排除的平台，如 `bilibili,bahamut,dongmanguo,jcy` 可自行勾选）和 `TYPE_PLATFORM_UNKNOWN_MODE`（`all` 未知时保守全搜 / `two-stage` 未知时先搜非动漫主源、未命中再补搜动漫平台组）。类型判定按序取：已确认 `tmdbIdentity.isAnimation` → 标题 `【动漫/番剧/电视剧】` 标记 → 本地已缓存 `animes` 类型（兼容 `粤配版` 与 `S01E01` 后缀）→ TMDB `search` 单页 `genre_ids`（genre 16 判动漫，带年份消歧与歧义不猜保护，1.5s 超时，结果按剧名+年份缓存：正/负判定 24h、未知 10min，并发去重）。手动 `@平台` 指定源、`preferSource`/`preferredPlatform` 与映射规则 `targetPlatform` 优先级不变；未配置新策略或已有显式指定源时不发起额外 TMDB 查询。
+- 首页界面改版与真实数据：顶部导航精简为「运行概览 / 平台策略 / 日志查看 / 系统配置」；新增 `GET /<TOKEN>/api/stats`（纯内存统计，UTC+8 跨日清零 `today`、保留 `sinceStart`，兼容 Cloudflare Worker 运行时）与 `/api/stats` 路径白名单，统计弹幕业务接口请求数（排除 `/api/stats`、`/api/config`、设置保存等非业务轮询）、匹配命中数、返回弹幕条数、缓存命中/未命中、24 小时请求分布、各源调用次数/平均耗时/错误次数与最近错误。首页去掉原有硬编码演示假数据（16.4ms、210.3 万条等），无数据时显示 `—`；新增 14 源运行状态卡片、B 站 Cookie 状态与常用操作卡片；仅在「运行概览」标签可见且页面未隐藏时每 12s 轮询一次；保留全部 8 套动漫主题与明暗模式，适配移动端无横向溢出。
+- 弹幕与人物过滤提速：
+  - 人物名单：对确认动漫（`anime.type`/`tmdbIdentity.isAnimation`/标题动漫标签判定）使用 `awaitNames: true` 与 `ANIME_PERSON_FILTER_BUDGET_MS`（默认 3000ms，可在 1000~15000 调整），`namesReady` 首批名单就绪即返回过滤，剩余别名/百科来源在后台继续补齐缓存，保留国产剧等待完整名单的原逻辑；人物过滤预热点与过滤点共用同一 options 确保提前唤醒生效。
+  - 修复配音版片名查不到人物名单导致每集白等 4~5s：`粤配版/粤语版/国语版/普通话版/国配/中配/台配/日配` 等后缀自动剥离并生成查询变体（排在 `variants` 前 5 位内），派生去后缀变体精确同名时年份差 ≥2 的扣分由 -40 放宽为 -10（仍受歧义分差保护），`sourceTitle`/`sourceYear`/百度年份跟随去后缀正名；新增 5 分钟「0 名单不可用」内存负缓存（保留 `workTitles` 供作品名弹幕过滤），避免每集重复打空 TMDB/百科接口。
+  - 红果弹幕：并发数由写死 3 改为环境变量 `HONGGUO_COMMENT_CONCURRENCY`（默认 6，范围 1~16）；`getDanmuForEpisode` 新增按 `seriesId:vid:duration` 的分集弹幕 LRU 缓存（TTL 同 `COMMENT_CACHE_MINUTES`，上限 1500 集，返回浅拷贝防止拼接全集时的 `offsetMs` 偏移污染原缓存对象）。
+  - 屏蔽词过滤：`filterDanmusByBlockedWords` 对已编译正则与规则字符串按 `BLOCKED_WORDS` 字符串做 LRU 缓存（上限 8 组），规则串不变时不重复编译正则、不重复打印超长「规则解析成功」全规则串日志（规则变化时仍打印一次完整日志）。
+- 回归与验证：新增 `danmu_api/platform-type-home.test.js`（11 项，已加入 `npm test`）覆盖平台 auto 派生、类型策略三态与两阶段、TMDB 缓存去重与年份消歧、配音版人物查找与负缓存、红果并发与缓存、屏蔽词缓存、统计契约与 NodeHandler `.env` 初始化；全量 `npm test` 515 项全通过；本地 `server.js` + Playwright（桌面 1440×940 与移动端 390×844）实测平台策略页真实点击保存 `PLATFORM_ORDER=auto`、`NON_ANIME_EXCLUDED_PLATFORMS` 与预设动漫分组后热更新写入 `/api/config` 成功、移动端无横向溢出、全程 0 个前端 JS 异常。
 ## B站网页 UA/Referer 统一与未登录 WBI 密钥修复
 
 - 选择性吸收上游 #625（Loon 插件 PR）内独立的三笔 B 站修复（`cd331bae`、`b06943c8`、`6cd88a0d`）。此前因按「Loon 不适用」整体跳过 #625，漏掉了夹带其中的 B 站修复；本次不引入 Loon 插件改动，也不引入 #621 的 `dm/web/view` 分段重构、creator API 通道或 dan-any 3.x。

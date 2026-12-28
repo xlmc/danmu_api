@@ -1,6 +1,7 @@
 import { globals } from "../configs/globals.js";
 import { getEpisodeIdFloor, queryCacheKeys } from "../utils/cache-util.js";
 import { jsonResponse } from "../utils/http-util.js";
+import { getStatsSnapshot } from "../utils/stats-util.js";
 import { HTML_TEMPLATE } from "../ui/template.js";
 import { formatLogMessage, log } from "../utils/log-util.js";
 import { getRemoteMappingLogText, refreshRemoteTitleMappingNow } from "../utils/title-mapping-url-util.js";
@@ -87,6 +88,19 @@ export function handleConfig() {
     originalEnvVars: originalEnvVars, // 通过 TOKEN 验证后提供完整配置供编辑。
     description: "基于上游 danmu_api 的个人自用弹幕 API，保留自用映射、过滤与日志功能，兼容弹弹play接口；仅维护 NAS Docker Compose 部署，镜像由本仓库 GitHub Actions 发布到 GHCR。"
   });
+}
+
+export function handleStats() {
+  const version = String(globals.selfVersion || '').trim() || globals.VERSION || globals.version || '';
+  return jsonResponse(getStatsSnapshot({
+    version,
+    settingsSummary: {
+      commentCacheMinutes: globals.commentCacheMinutes,
+      blockDomesticCelebrities: Boolean(globals.blockDomesticCelebrities),
+      matchSearchBudgetMs: globals.matchSearchBudgetMs,
+      rateLimitMaxRequests: globals.rateLimitMaxRequests
+    }
+  }));
 }
 
 /**

@@ -16,6 +16,9 @@ import { cachedPersonSource, personCacheIdentity, readCachedPersonSources } from
 // Key: title, Value: { promise, controller, refCount }
 const TMDB_PENDING = new Map();
 const TMDB_ACTOR_NAMES_PENDING = new Map();
+// 身份/名单全空（如配音版条目差异）时的短负缓存：避免每集重复白等 TMDB+Bangumi+Wiki+Baidu 一整轮。
+const PERSON_UNAVAILABLE_CACHE = new Map();
+const PERSON_UNAVAILABLE_TTL_MS = 5 * 60 * 1000;
 
 // TMDB API 请求基础函数
 async function tmdbApiGet(url, options = {}) {
@@ -116,6 +119,25 @@ function normalizePersonLookupTitle(value) {
 }
 
 /** 查询变体：完整标题、去季/部后缀的基础标题、冒号前主标题、繁体转简体与别名。 */
+// 剥离「粤配版/粤语版/国语版/普通话版/中配版/台配版/日配版」等配音版本尾缀，让查询落到原版作品条目。
+// 不剥离「剧场版/特别篇」，避免把特别篇误并到正片。
+export function stripDubSuffix(value) {
+  const text = String(value || '');
+  const stripped = text
+    .replace(/\s*[（(]?(?:粤配|粤语|国语|普通话|国配|中配|台配|日配)(?:版|配音)[)）]?\s*$/u, '')
+    .replace(/\s+(?:粤配|国语|国配|中配)$/u, '')
+    .trim();
+  return stripped.length >= 2 && stripped !== text ? stripped : text;
+}
+
+function isDubStrippedVariantQuery(query, title) {
+  const base = personLookupTitle(title);
+  const q = personLookupTitle(query);
+  const strippedBase = stripDubSuffix(base);
+  return strippedBase !== base && stripDubSuffix(q) === q
+    && normalizePersonLookupTitle(strippedBase) === normalizePersonLookupTitle(q);
+}
+
 export function personLookupVariants(title, aliases = []) {
   const variants = [];
   const seen = new Set();
@@ -128,6 +150,7 @@ export function personLookupVariants(title, aliases = []) {
   };
   for (const seed of [title, ...(Array.isArray(aliases) ? aliases : [])]) {
     add(seed);
+    add(stripDubSuffix(personLookupTitle(seed)));
     add(personSeasonContext(seed).baseTitle);
     add(String(seed || '').normalize('NFKC').split(/\s*[:：]\s*/)[0]);
   }
@@ -137,7 +160,7 @@ export function personLookupVariants(title, aliases = []) {
 /** 标题匹配得分：精确 100、带季/部后缀时基础名 95、包含 60、别名首条 85。 */
 const PERSON_ALIAS_SEARCH_SCORE = 85;
 
-export function selectTmdbActorCandidate(results, title, { query = '' } = {}) {
+export function selectTmdbActorCandidate(results, title, { query = '', allowYearGap = false } = {}) {
   const context = personSeasonContext(title);
   const fullKey = normalizePersonLookupTitle(context.fullTitle);
   const baseKey = normalizePersonLookupTitle(context.baseTitle);
@@ -167,7 +190,8 @@ export function selectTmdbActorCandidate(results, title, { query = '' } = {}) {
         if (!resultYear) score -= 5;
         else {
           const gap = Math.abs(Number(resultYear) - Number(requestedYear));
-          score += gap === 0 ? 15 : gap === 1 ? -10 : -40;
+          // 配音版标题标注的发行年常晚于原版首播年：去掉配音后缀精确同名时放宽年份差一票否决（仍受歧义分差保护）。
+          score += gap === 0 ? 15 : gap === 1 ? -10 : (allowYearGap && titleScore === 100 ? -10 : -40);
         }
       }
       if (titleScore > 0 && isDomesticTmdbProduction(item)) score += 5;
@@ -455,6 +479,11 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
   if (cachedOnly) {
     return pending ? copyPersonMetadata(pending.value) : readCachedPersonMetadata(cacheKey, searchTitle, explicitCandidate);
   }
+  if (!cachedOnly) {
+    const neg = PERSON_UNAVAILABLE_CACHE.get(cacheKey);
+    if (neg && neg.expiresAt > Date.now()) return copyPersonMetadata(neg.value);
+    if (neg) PERSON_UNAVAILABLE_CACHE.delete(cacheKey);
+  }
   if (pending) {
     return waitForPersonMetadata(pending, title, budgetMs, awaitNames);
   }
@@ -502,7 +531,7 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
           if (!candidate) {
             for (const query of variants) {
               const searchResponse = await searchTmdbTitles(query, 'multi', { page: 1 });
-              candidate = selectTmdbActorCandidate(readTmdbData(searchResponse)?.results, title, { query });
+              candidate = selectTmdbActorCandidate(readTmdbData(searchResponse)?.results, title, { query, allowYearGap: isDubStrippedVariantQuery(query, title) });
               if (candidate) break;
             }
           }
@@ -518,9 +547,12 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
       const creditsPath = candidate?.media_type === 'tv' ? 'aggregate_credits' : 'credits';
       const isAnimation = candidate?.genre_ids?.includes(16) || candidate?.genres?.some(genre => genre.id === 16)
         || /【[^】]*(?:动漫|动画)/.test(title);
-      const sourceTitle = candidate?.personSeason ? (candidate.name || candidate.original_name) : searchTitle;
+      const dubStrippedMatched = isDubStrippedVariantQuery(stripDubSuffix(personLookupTitle(title)), title) || stripDubSuffix(personLookupTitle(title)) !== personLookupTitle(title);
+      const sourceTitle = candidate?.personSeason ? (candidate.name || candidate.original_name)
+        : (dubStrippedMatched && candidate?.name ? candidate.name : searchTitle);
+      const candidateYear = String(candidate?.first_air_date || candidate?.release_date || '').slice(0, 4);
       const sourceYear = candidate?.personSeason ? String(candidate.first_air_date || '').slice(0, 4)
-        : year || String(candidate?.first_air_date || candidate?.release_date || '').slice(0, 4);
+        : (dubStrippedMatched && candidateYear ? candidateYear : (year || candidateYear));
       const bangumiTitle = `${sourceTitle}${sourceYear ? `(${sourceYear})` : ''}`;
       // 百科查询候选：TMDB 正式名/原名优先，再试基础标题、季/部标题与别名。
       const lookupTitles = uniqueLookupTitles([
@@ -601,7 +633,7 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
       // 每次都与百度百科合并名单（各来源只补不覆盖，取去重并集）：多个来源的意义就是拿全名单，
       // 只在缺项时补查会让「TMDB 有 5 个角色但百度有 20 个」这类情况整批丢掉百度独有的角色。
       {
-        const baiduYear = context.hasSeason ? year : sourceYear;
+        const baiduYear = context.hasSeason && !dubStrippedMatched ? year : sourceYear;
         // TMDB 已确认是国产作品时，百度条目缺地区字段不再一票否决。
         const trustTmdbRegion = isDomesticTmdbProduction(candidate);
         const baiduResult = await cachedPersonSource(`${cacheKey}:baidu-v2`,
@@ -639,6 +671,10 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
       state.value = mergePersonMetadata(state.value, { ...resolved, status,
         workTitles: [searchTitle, candidate?.name, candidate?.original_name, candidate?.title, candidate?.original_title].filter(Boolean) });
       state.value.status = status;
+      if (status === 'unavailable' && state.value.names.length === 0) {
+        PERSON_UNAVAILABLE_CACHE.set(cacheKey, { expiresAt: Date.now() + PERSON_UNAVAILABLE_TTL_MS, value: copyPersonMetadata(state.value) });
+        while (PERSON_UNAVAILABLE_CACHE.size > 200) PERSON_UNAVAILABLE_CACHE.delete(PERSON_UNAVAILABLE_CACHE.keys().next().value);
+      }
       return state.value;
     } catch (error) {
       log('warn', `[system] [tmdb] 作品演员表加载失败，保留已取得名单: ${error.message}`);
