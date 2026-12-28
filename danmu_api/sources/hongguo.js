@@ -15,7 +15,7 @@ import {
 } from "../utils/codec-util.js";
 import { addAnime, removeEarliestAnime } from "../utils/cache-util.js";
 import { generateValidStartDate } from "../utils/time-util.js";
-import { titleMatches } from "../utils/common-util.js";
+import { titleMatches, normalizeTitleForMatch } from "../utils/common-util.js";
 import { SegmentListResponse } from "../models/player-model.js";
 
 const CLIENT_CONFIG = {
@@ -680,6 +680,67 @@ function parseSearchCell(cell) {
   };
 }
 
+// App 搜索接口被风控拦成空响应时，联想接口仍可用：query_result_v2 的 keyword 即剧集 ID
+function normalizeSuggestSearchItem(item) {
+  if (!item || typeof item !== "object") return null;
+  const videoData = item.video_data && typeof item.video_data === "object" ? item.video_data : {};
+  const seriesId = String(item.keyword || videoData.series_id || "").trim();
+  if (!/^\d{6,}$/.test(seriesId)) return null;
+  const name = String(item.name || videoData.title || "").replace(/<[^>]+>/g, "").trim();
+  if (!name) return null;
+  return {
+    seriesId,
+    name,
+    episodeCount: Number(videoData.episode_cnt) || 0,
+    score: videoData.score || "",
+    year: extractYearFromTimestamp(videoData.create_time),
+    imageUrl: extractImageUrl(videoData.cover || videoData.horiz_cover),
+  };
+}
+
+// 联想接口每次固定返回约 10 条且无翻页，系列剧的季会漏掉。
+// 只有原标题去掉季号后仍等于搜索词的多季候选才算同系列，避免把外传、衍生剧当成缺季。
+const MAX_SUGGEST_EXPANSION_QUERIES = 2;
+
+function getSuggestSeasonSiblings(candidates, keyword) {
+  const queryKey = normalizeTitleForMatch(keyword);
+  if (!queryKey) return [];
+  const seasonMarker = /(?:season|s|第)\s*[0-9一二三四五六七八九十百]+\s*(?:季|期|部(?!分))?/i;
+  const siblingTitles = new Set();
+  let seasonalCount = 0;
+  for (const candidate of candidates) {
+    const marker = candidate.name.match(seasonMarker);
+    if (!marker) continue;
+    const baseKey = normalizeTitleForMatch(candidate.name.replace(new RegExp(seasonMarker.source, "gi"), ""));
+    if (baseKey !== queryKey) continue;
+    seasonalCount++;
+    // 保留冒号等分隔符样式：同名不同剧场版会用「剧名：第N季」与「剧名第N季」两套写法
+    siblingTitles.add(candidate.name.slice(0, marker.index).replace(/\s+$/, ""));
+  }
+  if (seasonalCount < 2) return [];
+  return [...siblingTitles]
+    .filter((base) => normalizeTitleForMatch(base) === queryKey)
+    .sort((left, right) => Number(left !== keyword) - Number(right !== keyword) || left.length - right.length)
+    .slice(0, MAX_SUGGEST_EXPANSION_QUERIES)
+    .map((base) => `${base}第`);
+}
+
+function appendSuggestItems(results, seen, payload) {
+  const list = payload && payload.data && Array.isArray(payload.data.query_result_v2)
+    ? payload.data.query_result_v2
+    : [];
+  let added = 0;
+  for (const item of list) {
+    if (results.length >= MAX_SEARCH_ITEMS) break;
+    const candidate = normalizeSuggestSearchItem(item);
+    if (!candidate || seen.has(candidate.seriesId)) continue;
+    seen.add(candidate.seriesId);
+    results.push(candidate);
+    added++;
+  }
+  return added;
+}
+
 function parseDanmuResponse(payload) {
   const output = [];
   const data = payload && payload.data;
@@ -995,6 +1056,33 @@ export default class HongguoSource extends BaseSource {
     if (results.length) {
       log("info", `[Hongguo] 搜索找到 ${results.length} 个结果`);
       return results;
+    }
+    // 自用没有跨搜索的全局冷却短路；只在剩余搜索预算内补做 suggest，App 风控不影响联想与官网兜底
+    if (Date.now() < deadline) {
+      try {
+        // App 搜索接口返回空响应时联想接口通常仍可用，用剧集 ID 列表兜底，集数交给详情接口补全
+        const payload = await this.request("GET", "/reading/bookapi/search/suggest/v", {
+          extraQuery: { query: keyword },
+          deadline,
+        });
+        appendSuggestItems(results, seen, payload);
+        if (results.length) {
+          // 联想接口单次只给约 10 条，多季短剧会漏季；确认是同系列后再用「剧名第」补查
+          const extraQueries = getSuggestSeasonSiblings(results, keyword);
+          const extraPayloads = await Promise.allSettled(extraQueries.map((query) => this.request(
+            "GET", "/reading/bookapi/search/suggest/v", { extraQuery: { query }, deadline },
+          )));
+          for (const [index, extra] of extraPayloads.entries()) {
+            if (extra.status === "rejected") {
+              log("warn", `[Hongguo] 补查联想关键词失败 ${extraQueries[index]}: ${extra.reason && extra.reason.message}`);
+              continue;
+            }
+            appendSuggestItems(results, seen, extra.value);
+          }
+          log("info", `[Hongguo] 联想搜索兜底找到 ${results.length} 个结果`);
+          return results;
+        }
+      } catch (error) { log("warn", `[Hongguo] suggest search unavailable: ${error.message}`); }
     }
     try {
       // 官网已改为客户端渲染，搜索页 HTML 不再内嵌 searchList，需直接调用其搜索接口

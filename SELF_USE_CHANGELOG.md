@@ -1,3 +1,9 @@
+## 红果 suggest 联想搜索兜底
+
+- 移植上游 bca3f18（#616）的红果 suggest 联想兜底：App 主搜索 search/tab/v 返回空或失败且预算未耗尽时，调用 GET /reading/bookapi/search/suggest/v（简单参数 { query: keyword }），从 query_result_v2 映射剧集（keyword/series_id 作为 seriesId、去高亮标签标题、集数、年份与封面），按 seriesId 去重并限制在 MAX_SEARCH_ITEMS 内；同系列多季结果会用「剧名第」补查最多 2 组关键词，补查单点失败不影响其余结果合并。suggest 无结果或失败时仍走原有官网 API 与 SSR 兜底。
+- 不引入上游全局风控熔断对搜索入口的短路：自用本就没有 hongguoCooldownUntil 级搜索短路，App 主接口风控只影响该次 App 请求，后续连续搜索与 suggest 均照常执行；不吸收上游 dan-any v3、device-identity-util 自生成设备轮换、content_type=1003 过滤或其它 hongguo 改动，保留自用弹幕解析与身份 request 逻辑。
+- 回归：upstream-source-fixes.test.js 更新搜索回退调用序列断言，并新增 App 空响应/抛错触发 suggest、多季兄弟词补查合并去重与补查失败容错、App 风控后连续两次搜索仍走 suggest 三项单测。
+
 ## 人物表语义查找与已确认身份复用
 
 - 已确认 TMDB 身份（匹配/搜索得到 `tmdbIdentity`）直接按 ID 取演员表，不再用带来源后缀的标题重新搜索；身份同时回写缓存，后续仅凭标题的请求复用同一身份，避免再因标题差异匹配失败。
