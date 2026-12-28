@@ -54,7 +54,6 @@ export const JCY_CERTIFICATE = 'MIIDRzCCAi+gAwIBAgIEOZfzfDANBgkqhkiG9w0BAQsFADBT
 const BOOTSTRAP_VERSION_MASK = Buffer.from('9b538b48', 'hex');
 const SBOX = Buffer.from('637c777bf26b6fc53001672bfed7ab76ca82c97dfa5947f0add4a2af9ca472c0b7fd9326363ff7cc34a5e5f171d8311504c723c31896059a071280e2eb27b27509832c1a1b6e5aa0523bd6b329e32f8453d100ed20fcb15b6acbbe394a4c58cfd0efaafb434d338545f9027f503c9fa851a3408f929d38f5bcb6da2110fff3d2cd0c13ec5f974417c4a77e3d645d197360814fdc222a908846eeb814de5e0bdbe0323a0a4906245cc2d3ac629195e479e7c8376d8dd54ea96c56f4ea657aae08ba78252e1ca6b4c6e8dd741f4bbd8b8a703eb5664803f60e613557b986c11d9ee1f8981169d98e949b1e87e9ce5528df8ca1890dbfe6426841992d0fb054bb16', 'hex');
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const FP_FLAGS = 16;
 
 export function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
@@ -193,35 +192,40 @@ export function maesEncrypt(input, key) {
   return streamXor(encrypted, aesKey);
 }
 
-export function jcyFingerprintHeaders(config, deviceId, timestamp, certificate = JCY_CERTIFICATE) {
+export function deriveDeviceKey(masterSecret, deviceId) {
+  return Buffer.from(createHmac('sha256', Buffer.from(masterSecret, 'utf8'))
+    .update(`device:${deviceId}`).digest('hex'), 'ascii');
+}
+
+export function jcyFingerprintHeaders(config, deviceId, timestamp, certificate = JCY_CERTIFICATE, profile = {}) {
   const table = config?.mbase64Table?.tableStr;
   const hmacSecret = config?.fpAlgo?.hmacSecret;
   const fpVersion = config?.fpAlgo?.version;
   if (typeof table !== 'string' || typeof hmacSecret !== 'string' || !/^[a-fA-F0-9]{64}$/.test(hmacSecret)) {
     throw new Error('[jcy] bootstrap 指纹配置无效');
   }
-  const marker = bit => String.fromCharCode(FP_FLAGS & (1 << bit) ? 8288 : 8203);
+  const av = profile.av || JCY_APP_VERSION;
+  const avc = profile.avc ?? JCY_APP_VERSION_CODE;
   const context = {
     fp: deviceId,
     dn: 'Pixel 8',
     dm: 'Pixel 8',
     os: 'Android',
     osv: '15',
-    av: JCY_APP_VERSION,
-    avc: JCY_APP_VERSION_CODE,
-    pkg: JCY_PACKAGE,
+    av,
+    avc,
+    pkg: profile.pkg || JCY_PACKAGE,
     asig: createHash('sha256').update(Buffer.from(certificate, 'base64')).digest('hex'),
-    hv: '',
-    pt: 'Android',
+    hv: av,
+    pt: 'android',
     dt: 1,
     sw: 1080,
     sh: 2400,
-    lang: 'zh-CN',
+    lang: 'zh-Hans-CN',
     tz: 'Asia/Shanghai',
     net: 'wifi',
     ts: timestamp,
-    bi: `${[7, 6, 5, 4].map(marker).join('')}${JCY_APP_VERSION}-${JCY_APP_VERSION_CODE}${[3, 2, 1, 0].map(marker).join('')}`,
-    acert: certificate,
+    bi: `\u200b\u200b\u200b\u2060${av}-${avc}\u200b\u200b\u200b\u200b`,
   };
   const key = Buffer.from(hmacSecret, 'hex');
   const ciphertext = maesEncrypt(Buffer.from(JSON.stringify(context)), key);

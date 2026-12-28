@@ -11,6 +11,7 @@ import {
   assembleJcyBootstrapVersion,
   canonicalJson,
   jcyFingerprintHeaders,
+  deriveDeviceKey,
   maesEncrypt,
   verifyJcyAddressing,
   validateJcyBootstrap,
@@ -166,13 +167,17 @@ function buildFetchImpl({ privateKey, nowMs, onCall, bases } = {}) {
       return mockBinaryResponse(bootstrapImage, { date: new Date(nowMs).toUTCString() });
     }
     if (target.endsWith('/auth/negotiate')) {
-      const body = decodeRequest(init.body, MASTER);
-      assert.equal(body.platform, 'Android');
-      assert.match(body.deviceId, /^[0-9a-f]{32}$/);
+      assert.equal(headers['X-Platform'], 'android');
+      assert.match(headers['X-Device-Id'], /^[0-9a-f]{64}$/);
+      const deviceKey = deriveDeviceKey(MASTER, headers['X-Device-Id']);
+      const body = decodeRequest(init.body, deviceKey);
+      assert.equal(body.platform, 'android');
+      assert.equal(body.deviceId, headers['X-Device-Id']);
       assert.equal(headers['X-Key-Version'], '7');
+      assert.equal(headers['X-FP-Sign'], createHmac('sha256', Buffer.from(HMAC_SECRET, 'hex')).update(headers['X-Device-Fingerprint']).digest('hex'));
       return mockBinaryResponse(encryptEnvelope(
         { deviceId: body.deviceId, deviceSecret: DEVICE_SECRET, keyVersion: '8' },
-        MASTER,
+        deviceKey,
         nowSeconds,
       ));
     }
@@ -182,7 +187,8 @@ function buildFetchImpl({ privateKey, nowMs, onCall, bases } = {}) {
     assert.equal(headers['X-Signature'], createHash('md5').update(`${ts}${nonce}${JCY_APP_ID}${SIGN}`).digest('hex'));
     assert.equal(headers['X-Key-Version'], '8');
     assert.equal(headers['X-FP-Algo'], '2');
-    assert.match(headers['X-Device-Id'], /^[0-9a-f]{32}$/);
+    assert.equal(headers['X-Platform'], 'android');
+    assert.match(headers['X-Device-Id'], /^[0-9a-f]{64}$/);
     assert.equal(headers['X-FP-Sign'], createHmac('sha256', Buffer.from(HMAC_SECRET, 'hex')).update(headers['X-Device-Fingerprint']).digest('hex'));
     return onCall({ target, body, headers, nowSeconds });
   };
@@ -259,7 +265,7 @@ test('jcy MAES 加密与设备指纹头与固定向量一致', () => {
   }, 'a1b2c3d4e5f60718293a4b5c6d7e8f90', 1767225600000);
   assert.equal(headers['X-Device-Id'], 'a1b2c3d4e5f60718293a4b5c6d7e8f90');
   assert.equal(headers['X-FP-Algo'], '3');
-  assert.equal(headers['X-FP-Sign'], '1cbb9f8509948a8f219c27aee8bb47798432b97d8fb46c9cf1c8aa29a3484bf1');
+  assert.equal(headers['X-FP-Sign'], 'f1dcd2ef640385572c926f51df0adc3413a9ff5f1db6a933028b1ecb170a3234');
   assert.ok(headers['X-Device-Fingerprint'].length > 64);
 });
 
@@ -390,7 +396,7 @@ test('jcy 设备指纹头按协商设备与时间戳生成', async () => {
   });
   const results = await withMockFetch(fetchImpl, () => source.search('测试'));
   assert.deepEqual(results, []);
-  assert.match(deviceId, /^[0-9a-f]{32}$/);
+  assert.match(deviceId, /^[0-9a-f]{64}$/);
 });
 
 test('jcy 业务返回 401 时刷新会话并重试一次', async () => {
@@ -408,9 +414,10 @@ test('jcy 业务返回 401 时刷新会话并重试一次', async () => {
     }
     if (target.endsWith('/auth/negotiate')) {
       negotiateCount += 1;
-      const body = decodeRequest(init.body, MASTER);
+      const key = deriveDeviceKey(MASTER, init.headers['X-Device-Id']);
+      const body = decodeRequest(init.body, key);
       return mockBinaryResponse(encryptEnvelope(
-        { deviceId: body.deviceId, deviceSecret: DEVICE_SECRET, keyVersion: '8' }, MASTER, nowSeconds,
+        { deviceId: body.deviceId, deviceSecret: DEVICE_SECRET, keyVersion: '8' }, key, nowSeconds,
       ));
     }
     searchCount += 1;
@@ -446,9 +453,10 @@ test('jcy bootstrap 节点失败时自动回退到下一个节点', async () => 
       return mockBinaryResponse(image, { date: new Date(nowMs).toUTCString() });
     }
     if (target.endsWith('/auth/negotiate')) {
-      const body = decodeRequest(init.body, MASTER);
+      const key = deriveDeviceKey(MASTER, init.headers['X-Device-Id']);
+      const body = decodeRequest(init.body, key);
       return mockBinaryResponse(encryptEnvelope(
-        { deviceId: body.deviceId, deviceSecret: DEVICE_SECRET, keyVersion: '8' }, MASTER, nowSeconds,
+        { deviceId: body.deviceId, deviceSecret: DEVICE_SECRET, keyVersion: '8' }, key, nowSeconds,
       ));
     }
     assert.match(target, /^http:\/\/1\.14\.219\.185:7090/);

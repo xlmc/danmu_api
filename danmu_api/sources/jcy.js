@@ -21,6 +21,7 @@ import {
   validateJcyBootstrap,
   verifyJcyAddressing,
   jcyFingerprintHeaders,
+  deriveDeviceKey,
 } from '../utils/jcy-esdk.js';
 import {
   deriveBootstrapCandidates,
@@ -34,6 +35,18 @@ const JCY_INIT_TIMEOUT_MS = 30_000;
 const JCY_SEARCH_MAX_PAGES = 3;
 const JCY_SEARCH_PAGE_SIZE = 10;
 const JCY_MAX_SEARCH_ITEMS = 32;
+
+function traceHeaders() {
+  const traceId = randomBytes(16).toString('hex');
+  const spanId = randomBytes(8).toString('hex');
+  return {
+    'X-Request-Id': randomBytes(8).toString('hex'),
+    'X-Session-Id': randomBytes(8).toString('hex'),
+    'X-Trace-Id': traceId,
+    'X-Span-Id': spanId,
+    'traceparent': `00-${traceId}-${spanId}-01`,
+  };
+}
 
 export function buildJcyLink(videoId, playerCode = '', episodeNum = 1) {
   return `jcy:${videoId}:${playerCode || ''}:${episodeNum || 1}`;
@@ -171,7 +184,7 @@ export default class JcySource extends BaseSource {
     return {
       'User-Agent': JCY_UA,
       'X-App-Id': this.protocol.appId,
-      'X-Platform': 'Android',
+      'X-Platform': 'android',
       ...extra,
     };
   }
@@ -226,23 +239,31 @@ export default class JcySource extends BaseSource {
           Buffer.from(base64ToBytes(res.data)),
           deriveBootstrapCandidates(this.protocol.payloads, this.protocol.appId, Math.trunc(serverTime / 1000))
         ));
-        const masterKey = Buffer.from(config.masterSecret);
-        const deviceId = randomBytes(16).toString('hex');
+        const masterKey = Buffer.from(config.masterSecret, 'utf8');
+        const deviceId = randomBytes(32).toString('hex');
+        const deviceKey = deriveDeviceKey(config.masterSecret, deviceId);
         const timestamp = Date.now() + clockOffset;
         const negotiateRes = await httpPost(`${base}${JCY_BASE_PATH}/auth/negotiate`, esdkEncrypt(
-          masterKey,
-          Buffer.from(JSON.stringify({ deviceId, platform: 'Android' })),
+          deviceKey,
+          Buffer.from(JSON.stringify({ deviceId, platform: 'android' })),
           Math.trunc(timestamp / 1000)
         ), {
           headers: this.baseHeaders({
             'X-Key-Version': String(config.keyVersion),
             'Content-Type': 'application/octet-stream',
+            ...jcyFingerprintHeaders(config, deviceId, timestamp, this.protocol.certificate),
+            ...traceHeaders(),
           }),
           base64Data: true,
           timeout: Math.min(12000, Math.max(1000, deadline - Date.now())),
           retries: 0,
         });
-        const envelope = this.decodeEnvelope(negotiateRes, masterKey);
+        let envelope;
+        try {
+          envelope = this.decodeEnvelope(negotiateRes, deviceKey);
+        } catch {
+          envelope = this.decodeEnvelope(negotiateRes, masterKey);
+        }
         const data = envelope.data;
         if (!data || typeof data.deviceSecret !== 'string' || data.keyVersion === undefined
           || (data.deviceId != null && data.deviceId !== deviceId)) {
@@ -343,6 +364,7 @@ export default class JcySource extends BaseSource {
             'X-Timestamp': String(timestamp),
             'X-Nonce': nonce,
             ...jcyFingerprintHeaders(session.config, session.deviceId, timestamp, this.protocol.certificate),
+            ...traceHeaders(),
           }),
           base64Data: true,
           timeout: 15000,

@@ -29,6 +29,21 @@ async function withMockFetch(impl, fn) {
 
 const MASTER = 'dongmanguo-test-master-secret-key';
 const SIGN = 'dongmanguo-test-sign-secret';
+const HMAC_SECRET = 'ab'.repeat(32);
+const TABLE = 'ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkjihgfedcba9876543210+/';
+const BOOTSTRAP_CONFIG = {
+  masterSecret: MASTER, signSecret: SIGN, configVersion: 5,
+  fpAlgo: { version: 1, hmacSecret: HMAC_SECRET }, mbase64Table: { tableStr: TABLE },
+};
+
+function deviceKeyFor(deviceId) {
+  return Buffer.from(createHmac('sha256', Buffer.from(MASTER, 'utf8')).update(`device:${deviceId}`).digest('hex'), 'ascii');
+}
+
+function assertFingerprint(headers) {
+  assert.match(headers['X-Device-Id'], /^[0-9a-f]{64}$/);
+  assert.equal(headers['X-FP-Sign'], createHmac('sha256', Buffer.from(HMAC_SECRET, 'hex')).update(headers['X-Device-Fingerprint']).digest('hex'));
+}
 
 function buildStegoJpeg(config, timeSeconds) {
   const [cand] = deriveBootstrapCandidates(DONGMANGUO_PAYLOADS, DONGMANGUO_APP_ID, timeSeconds);
@@ -56,14 +71,14 @@ function mockBinaryResponse(bytes, headers = {}) {
   };
 }
 
-function encryptResponse(data, nowSeconds) {
-  return esdkEncrypt(Buffer.from(MASTER, 'ascii'), Buffer.from(JSON.stringify({
+function encryptResponse(data, nowSeconds, key) {
+  return esdkEncrypt(key, Buffer.from(JSON.stringify({
     timestamp: Date.now(), code: 200, success: true, msg: '操作成功', requestId: 'req-1', data,
   }), 'utf8'), nowSeconds);
 }
 
-function decodeRequest(bodyBase64, nowSeconds) {
-  return JSON.parse(esdkDecrypt(Buffer.from(MASTER, 'ascii'), Buffer.from(bodyBase64, 'base64')).toString('utf8'));
+function decodeRequest(bodyBase64, nowSeconds, key) {
+  return JSON.parse(esdkDecrypt(key, Buffer.from(bodyBase64, 'base64')).toString('utf8'));
 }
 
 test('dongmanguo ID 解析与链接构造', () => {
@@ -84,7 +99,7 @@ test('dongmanguo ID 解析与链接构造', () => {
 
 test('dongmanguo bootstrap、搜索、选集与弹幕池完整链路', async () => {
   const nowSeconds = Math.floor(Date.now() / 1000);
-  const bootstrapImage = buildStegoJpeg({ masterSecret: MASTER, signSecret: SIGN, configVersion: 5 }, nowSeconds);
+  const bootstrapImage = buildStegoJpeg(BOOTSTRAP_CONFIG, nowSeconds);
   const source = new DongmanguoSource();
   const calls = [];
   const fetchImpl = async (url, init) => {
@@ -93,7 +108,9 @@ test('dongmanguo bootstrap、搜索、选集与弹幕池完整链路', async () 
     if (target.includes('/auth/bootstrap.jpg')) {
       return mockBinaryResponse(bootstrapImage);
     }
-    const body = decodeRequest(init.body, nowSeconds);
+    const key = deviceKeyFor(init.headers['X-Device-Id']);
+    assertFingerprint(init.headers);
+    const body = decodeRequest(init.body, nowSeconds, key);
     if (target.endsWith('/video/search')) {
       return mockBinaryResponse(encryptResponse({
         videos: [{
@@ -102,7 +119,7 @@ test('dongmanguo bootstrap、搜索、选集与弹幕池完整链路', async () 
           player: [{ playerCode: 'cn' }, { playerCode: 'newup-jp' }],
         }],
         pageinfo: { total: 1, pages: 1, pageSize: 20, pageIndex: 1 },
-      }, nowSeconds), { 'X-Encrypted': 'esdk-v3' });
+      }, nowSeconds, key), { 'X-Encrypted': 'esdk-v3' });
     }
     if (target.endsWith('/resolve/episodes')) {
       assert.equal(body.playerCode, 'cn');
@@ -111,7 +128,7 @@ test('dongmanguo bootstrap、搜索、选集与弹幕池完整链路', async () 
           { code: 'cn', episodeNum: 1, displayName: '第1集', sourceId: 's1' },
           { code: 'cn', episodeNum: 2, displayName: '第2集', sourceId: 's2' },
         ],
-      }, nowSeconds), { 'X-Encrypted': 'esdk-v3' });
+      }, nowSeconds, key), { 'X-Encrypted': 'esdk-v3' });
     }
     if (target.endsWith('/comment/danmaku')) {
       assert.equal(body.videoId, '318186725879181350');
@@ -124,7 +141,7 @@ test('dongmanguo bootstrap、搜索、选集与弹幕池完整链路', async () 
         ];
       return mockBinaryResponse(encryptResponse({
         list, poolKey: 'video:318186725879181350', total: list.length,
-      }, nowSeconds), { 'X-Encrypted': 'esdk-v3' });
+      }, nowSeconds, key), { 'X-Encrypted': 'esdk-v3' });
     }
     throw new Error(`unexpected fetch: ${target}`);
   };
@@ -135,7 +152,7 @@ test('dongmanguo bootstrap、搜索、选集与弹幕池完整链路', async () 
     assert.equal(results[0].mediaId, '318186725879181350');
     assert.equal(results[0].year, 1996);
     const searchCall = calls.find(call => call.url.endsWith('/video/search'));
-    assert.equal(decodeRequest(searchCall.body, nowSeconds).pageIndex, 1);
+    assert.equal(decodeRequest(searchCall.body, nowSeconds, deviceKeyFor(searchCall.headers['X-Device-Id'])).pageIndex, 1);
     const { 'X-Signature': signature, 'X-Timestamp': ts, 'X-Nonce': nonce } = searchCall.headers;
     assert.equal(signature, createHash('md5').update(`${ts}${nonce}${DONGMANGUO_APP_ID}${SIGN}`).digest('hex'));
 
@@ -167,7 +184,7 @@ test('dongmanguo bootstrap、搜索、选集与弹幕池完整链路', async () 
 
 test('dongmanguo bootstrap 诱饵节点自动回退到下一个节点', async () => {
   const nowSeconds = Math.floor(Date.now() / 1000);
-  const bootstrapImage = buildStegoJpeg({ masterSecret: MASTER, signSecret: SIGN }, nowSeconds);
+  const bootstrapImage = buildStegoJpeg(BOOTSTRAP_CONFIG, nowSeconds);
   let hostIndex = 0;
   const fetchImpl = async (url, init) => {
     const target = String(url);
@@ -176,7 +193,10 @@ test('dongmanguo bootstrap 诱饵节点自动回退到下一个节点', async ()
       return mockBinaryResponse(hostIndex === 1 ? Buffer.from([0xFF, 0xD8, 0xFF, 0xD9, 0, 0, 0, 0]) : bootstrapImage);
     }
     assert.match(target, /rgxbm\.xiaoxiangkj\.com/);
-    return mockBinaryResponse(encryptResponse({ list: [{ time: 100, text: '弹幕', color: '#FFFFFF' }] }, nowSeconds), { 'X-Encrypted': 'esdk-v3' });
+    const key = deviceKeyFor(init.headers['X-Device-Id']);
+    assertFingerprint(init.headers);
+    decodeRequest(init.body, nowSeconds, key);
+    return mockBinaryResponse(encryptResponse({ list: [{ time: 100, text: '弹幕', color: '#FFFFFF' }] }, nowSeconds, key), { 'X-Encrypted': 'esdk-v3' });
   };
   const source = new DongmanguoSource();
   const items = await withMockFetch(fetchImpl, () => source.getEpisodeDanmu('318186725879181350'));
@@ -209,7 +229,7 @@ test('formatDongmanguoComments 兼容 ARGB、短 hex 与数字时间字符串', 
 
 test('dongmanguo 解密失败时按节点顺序回退并刷新 bootstrap', async () => {
   const nowSeconds = Math.floor(Date.now() / 1000);
-  const bootstrapImage = buildStegoJpeg({ masterSecret: MASTER, signSecret: SIGN }, nowSeconds);
+  const bootstrapImage = buildStegoJpeg(BOOTSTRAP_CONFIG, nowSeconds);
   const calls = [];
   const fetchImpl = async (url, init) => {
     const target = String(url);
@@ -219,7 +239,10 @@ test('dongmanguo 解密失败时按节点顺序回退并刷新 bootstrap', async
       return mockBinaryResponse(Buffer.from('decoy-ciphertext-payload-0123456789'), { 'X-Encrypted': 'esdk-v3' });
     }
     assert.match(target, /rgxbm\.xiaoxiangkj\.com/);
-    return mockBinaryResponse(encryptResponse({ list: [{ time: 100, text: '回退弹幕', color: '#FFFFFF' }] }, nowSeconds), { 'X-Encrypted': 'esdk-v3' });
+    const key = deviceKeyFor(init.headers['X-Device-Id']);
+    assertFingerprint(init.headers);
+    decodeRequest(init.body, nowSeconds, key);
+    return mockBinaryResponse(encryptResponse({ list: [{ time: 100, text: '回退弹幕', color: '#FFFFFF' }] }, nowSeconds, key), { 'X-Encrypted': 'esdk-v3' });
   };
   const source = new DongmanguoSource();
   const items = await withMockFetch(fetchImpl, () => source.getEpisodeDanmu('318186725879181350'));

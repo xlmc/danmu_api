@@ -18,6 +18,9 @@ import {
   esdkEncrypt,
   esdkDecrypt,
 } from '../utils/dongmanguo-esdk.js';
+import { jcyFingerprintHeaders, deriveDeviceKey, JCY_CERTIFICATE } from '../utils/jcy-esdk.js';
+
+const DONGMANGUO_FP_PROFILE = { av: '1.4.26', avc: 126, pkg: 'com.sdmnfowa.soad.p1' };
 
 const DANMAKU_RETRY_DELAYS_MS = [0, 500, 1000];
 
@@ -122,11 +125,16 @@ export default class DongmanguoSource extends BaseSource {
           if (typeof config?.masterSecret !== 'string' || !config.masterSecret
             || typeof config?.signSecret !== 'string' || !config.signSecret) continue;
           if (gen !== this.bootstrapGeneration) return this.bootstrapState;
+          const serverTime = Date.parse(res.headers?.date || '') || Date.now();
+          const deviceId = randomBytes(32).toString('hex');
           this.bootstrapState = {
             host: candidate,
-            masterSecret: Buffer.from(config.masterSecret, 'ascii'),
+            config,
+            deviceId,
+            deviceKey: deriveDeviceKey(config.masterSecret, deviceId),
             signSecret: String(config.signSecret),
             configVersion: config.configVersion,
+            clockOffset: serverTime - Date.now(),
           };
           return this.bootstrapState;
         } catch (error) {
@@ -142,9 +150,10 @@ export default class DongmanguoSource extends BaseSource {
 
   async call(path, payload, excludeHost = null) {
     const state = await this.ensureBootstrap(excludeHost);
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    const body = esdkEncrypt(state.masterSecret, Buffer.from(JSON.stringify(payload), 'utf8'), nowSeconds);
-    const ts = String(Date.now());
+    const timestamp = Date.now() + (state.clockOffset || 0);
+    const nowSeconds = Math.floor(timestamp / 1000);
+    const body = esdkEncrypt(state.deviceKey, Buffer.from(JSON.stringify(payload), 'utf8'), nowSeconds);
+    const ts = String(timestamp);
     const nonce = randomBytes(16).toString('hex');
     const headers = {
       ...this.appHeaders(),
@@ -152,6 +161,7 @@ export default class DongmanguoSource extends BaseSource {
       'X-Timestamp': ts,
       'X-Nonce': nonce,
       'X-Signature': createHash('md5').update(`${ts}${nonce}${DONGMANGUO_APP_ID}${state.signSecret}`).digest('hex'),
+      ...jcyFingerprintHeaders(state.config, state.deviceId, timestamp, JCY_CERTIFICATE, DONGMANGUO_FP_PROFILE),
       'X-Request-Id': randomBytes(8).toString('hex'),
       'X-Session-Id': randomBytes(8).toString('hex'),
       'X-Trace-Id': randomBytes(16).toString('hex'),
@@ -166,10 +176,10 @@ export default class DongmanguoSource extends BaseSource {
         timeout: 15000,
         retries: 0,
       });
-      const encrypted = String(res.headers?.['x-encrypted'] || res.headers?.['X-Encrypted'] || '').toLowerCase() === 'esdk-v3';
-      const clear = encrypted
-        ? esdkDecrypt(state.masterSecret, Buffer.from(base64ToBytes(res.data)))
-        : Buffer.from(base64ToBytes(res.data));
+      const packet = Buffer.from(base64ToBytes(res.data));
+      const encrypted = packet[0] === 3
+        || String(res.headers?.['x-encrypted'] || res.headers?.['X-Encrypted'] || '').toLowerCase() === 'esdk-v3';
+      const clear = encrypted ? esdkDecrypt(state.deviceKey, packet) : packet;
       out = JSON.parse(clear.toString('utf8'));
     } catch (error) {
       if (excludeHost) throw error;
