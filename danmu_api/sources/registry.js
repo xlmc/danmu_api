@@ -23,6 +23,8 @@ import { globals } from '../configs/globals.js';
 import HanjutvSource from './hanjutv.js';
 import RenrenSource from './renren.js';
 import BahamutSource from './bahamut.js';
+import DongmanguoSource from './dongmanguo.js';
+import JcySource from './jcy.js';
 
 import TencentSource from './tencent.js';
 import IqiyiSource from './iqiyi.js';
@@ -62,6 +64,8 @@ const SOURCE_REGISTRY = [
   { key: 'hanjutv', logName: 'hanjutv', factory: () => new HanjutvSource(), deps: [] },
   { key: 'renren', logName: 'renren', factory: () => new RenrenSource(), deps: [] },
   { key: 'bahamut', logName: 'bahamut', factory: () => new BahamutSource(), deps: [] },
+  { key: 'dongmanguo', logName: 'dongmanguo', factory: () => new DongmanguoSource(), deps: [] },
+  { key: 'jcy', logName: 'jcy', factory: () => new JcySource(), deps: [] },
 ];
 
 // ---- 实例缓存（按 key 索引）----

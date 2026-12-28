@@ -3,7 +3,7 @@ import { canonicalPlatformName } from '../utils/platform-util.js';
 
 export const SUPPORTED_SOURCES = Object.freeze([
   'tencent', 'youku', 'iqiyi', 'imgo', 'bilibili', 'migu', 'sohu',
-  'leshi', 'hongguo', 'hanjutv', 'renren', 'bahamut'
+  'leshi', 'hongguo', 'hanjutv', 'renren', 'bahamut', 'dongmanguo', 'jcy'
 ]);
 
 export function isSupportedSource(value) {

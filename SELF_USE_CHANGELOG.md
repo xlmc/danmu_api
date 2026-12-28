@@ -1,3 +1,11 @@
+## 接入动漫共和国与囧次元源（上游 1.23.0 选择性吸收）
+
+- 从上游 1.23.0（PR #621，提交 `14b418f`；上游 `main` HEAD `81c7bb1`）移植动漫共和国（`dongmanguo`）与囧次元（`jcy`）两源及其私有协议/加密模块（`dongmanguo-esdk.js`、`jcy-esdk.js`），并接入 `registry.js`、`policy.js`、`envs.js`（`ALLOWED_PLATFORMS`/`ALLOWED_SOURCES`/`MERGE_ALLOWED_SOURCES`）、`common-util.js` 来源后缀与平台标记、日志元数据与控制台来源名。
+- `http-util.js` 的 `httpGet` 新增 `rawData` 选项（跳过 JSON.parse，保留 19 位 mediaId/分集 ID 原文精度），`httpPost` 新增 `base64Data` 选项（读取二进制响应转 base64，非 2xx 仍按 HTTP 状态抛错）。
+- 按自用约束裁剪：未引入上游 dan-any 3.x/3.6.6、设备身份轮换、`source-channels` 通道框架、`http-shared-ssrf.js`、`shumei-util.js` 及对优酷等既有核心源的改写；`jcy` 寻址节点的内网/回环/本地域名过滤改用内置公网 IP 校验实现。默认 `SOURCE_ORDER` 未改动，需在 `SOURCE_ORDER`（及自动匹配需要的 `PLATFORM_ORDER`）中加入 `dongmanguo,jcy` 才参与默认源搜索，也可手动指定来源使用。
+- 线上真实源实测（2026-12-28）：两源搜索「凡人修仙传」（各 2 条）、`getEpisodes`（分别 206/208 集）与播放地址解析（qualities/exchange）正常；但两源弹幕接口 `/comment/danmaku` 当前线上返回的全部弹幕文本均为服务端反破解诱饵广告（`dongmanguo` 为“当前为破解版 请到官网安装正版 www.dongman.to”，`jcy` 为“当前为破解版 请到官网安装正版 www.jcy555.com”）。已排除简单参数/UA 差异，上游 issue #601 同期亦未解决；本次保持上游原始行为，不做伪造过滤或假数据，合并前请知悉该线上风控状态。
+- 回归：新增 `danmu_api/dongmanguo-esdk.test.js`、`danmu_api/dongmanguo-source.test.js`、`danmu_api/jcy-source.test.js`（改编自上游参考测试，去除 dan-any 断言并补 HTTP 扩展与路由/白名单校验），共 27 项新测试；全量 `npm test` 496 项全通过。
+
 ## 人物表语义查找与已确认身份复用
 
 - 已确认 TMDB 身份（匹配/搜索得到 `tmdbIdentity`）直接按 ID 取演员表，不再用带来源后缀的标题重新搜索；身份同时回写缓存，后续仅凭标题的请求复用同一身份，避免再因标题差异匹配失败。
