@@ -513,8 +513,12 @@ test('Hongguo searches the web API, deduplicates pages and retains results if a 
     return mockResponse({ searchList: page === 1 ? [webSeries('1')] : [webSeries('1'), webSeries('2')] });
   });
   assert.deepEqual((await source.search('测试 短剧')).map(item => item.seriesId), ['1', '2']);
-  // App 搜索接口优先调用，空响应后再退回官网搜索三页
-  assert.deepEqual(calls, ['/reading/bookapi/search/tab/v', ...Array(3).fill('/api/search/result/')]);
+  // App 搜索接口优先调用，空响应后先试 suggest 联想兜底（无联想结果）再退回官网搜索三页
+  assert.deepEqual(calls, [
+    '/reading/bookapi/search/tab/v',
+    '/reading/bookapi/search/suggest/v',
+    ...Array(3).fill('/api/search/result/'),
+  ]);
 });
 
 test('Hongguo keeps SSR fallback and shares one deadline across App fallback pages', async t => {
@@ -546,6 +550,106 @@ test('Hongguo stops at the shared search deadline without starting fallback traf
   });
   assert.deepEqual(await new HongguoSource().search('测试'), []);
   assert.equal(calls, 1);
+});
+
+const suggestItem = (id, name) => ({
+  name,
+  keyword: id,
+  video_data: { series_id: id, episode_cnt: 24, score: '8.5', create_time: 1704067200, cover: 'https://img.example.com/cover.jpg' },
+});
+
+test('Hongguo falls back to suggest with simple query param when App search is empty or fails', async t => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  for (const appFailure of ['empty', 'throw']) {
+    const source = new HongguoSource();
+    const suggestCalls = [];
+    let webCalls = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+      webCalls++;
+      return mockResponse({ searchList: [] });
+    });
+    t.mock.method(source, 'request', async (method, path, options) => {
+      if (path === '/reading/bookapi/search/tab/v') {
+        if (appFailure === 'throw') throw new Error('App search HTTP 200 empty body');
+        return { search_tabs: [] };
+      }
+      if (path === '/reading/bookapi/search/suggest/v') {
+        suggestCalls.push(options);
+        return {
+          data: {
+            query_result_v2: [
+              suggestItem('7716027118269778969', '<em>闪婚</em>老公动了心'),
+              suggestItem('7716027118269778969', '重复项'),
+              suggestItem('bad-id', '非法ID'),
+            ],
+          },
+        };
+      }
+      throw new Error('unexpected path ' + path);
+    });
+    const results = await source.search('闪婚');
+    assert.equal(suggestCalls.length, 1);
+    assert.deepEqual(suggestCalls[0].extraQuery, { query: '闪婚' });
+    assert.equal(typeof suggestCalls[0].deadline, 'number');
+    assert.deepEqual(results.map(item => [item.seriesId, item.name, item.episodeCount]), [['7716027118269778969', '闪婚老公动了心', 24]]);
+    assert.equal(webCalls, 0);
+  }
+});
+
+test('Hongguo suggest merges season sibling queries and deduplicates without aborting on sibling failure', async t => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const source = new HongguoSource();
+  const suggestQueries = [];
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('web fallback should not run'); });
+  t.mock.method(source, 'request', async (method, path, options) => {
+    if (path === '/reading/bookapi/search/tab/v') return { search_tabs: [] };
+    if (path === '/reading/bookapi/search/suggest/v') {
+      const query = options.extraQuery.query;
+      suggestQueries.push(query);
+      assert.deepEqual(Object.keys(options.extraQuery), ['query']);
+      if (query === '某某') {
+        return { data: { query_result_v2: [suggestItem('1111111111', '某某第1季'), suggestItem('2222222222', '某某：第2季')] } };
+      }
+      if (query === '某某第') {
+        return { data: { query_result_v2: [suggestItem('2222222222', '某某第2季'), suggestItem('3333333333', '某某第3季')] } };
+      }
+      throw new Error('补查限流');
+    }
+    throw new Error('unexpected path ' + path);
+  });
+  const results = await source.search('某某');
+  assert.deepEqual(suggestQueries, ['某某', '某某第', '某某：第']);
+  assert.deepEqual(results.map(item => item.seriesId), ['1111111111', '2222222222', '3333333333']);
+});
+
+test('Hongguo App risk-control cooldown never short-circuits suggest across consecutive searches', async t => {
+  Globals.init({ LOG_LEVEL: 'error' });
+  const source = new HongguoSource();
+  const suggestQueries = [];
+  let webCalls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    webCalls++;
+    return mockResponse({ searchList: [] });
+  });
+  t.mock.method(source, 'request', async (method, path, options) => {
+    if (path === '/reading/bookapi/search/tab/v') {
+      const error = new Error('risk control');
+      error.coolDownMs = 60000;
+      throw error;
+    }
+    if (path === '/reading/bookapi/search/suggest/v') {
+      suggestQueries.push(options.extraQuery.query);
+      const id = options.extraQuery.query === '闪婚' ? '100000000001' : '100000000002';
+      return { data: { query_result_v2: [suggestItem(id, options.extraQuery.query + '结果')] } };
+    }
+    throw new Error('unexpected path ' + path);
+  });
+  const first = await source.search('闪婚');
+  const second = await source.search('盛夏芬德拉');
+  assert.deepEqual(first.map(item => item.seriesId), ['100000000001']);
+  assert.deepEqual(second.map(item => item.seriesId), ['100000000002']);
+  assert.deepEqual(suggestQueries, ['闪婚', '盛夏芬德拉']);
+  assert.equal(webCalls, 0);
 });
 
 test('Hongguo App host fallback stops when its search deadline expires', async t => {

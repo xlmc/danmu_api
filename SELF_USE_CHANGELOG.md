@@ -1,3 +1,9 @@
+## 红果 suggest 联想搜索兜底
+
+- 移植上游 bca3f18（#616）的红果 suggest 联想兜底：App 主搜索 search/tab/v 返回空或失败且预算未耗尽时，调用 GET /reading/bookapi/search/suggest/v（简单参数 { query: keyword }），从 query_result_v2 映射剧集（keyword/series_id 作为 seriesId、去高亮标签标题、集数、年份与封面），按 seriesId 去重并限制在 MAX_SEARCH_ITEMS 内；同系列多季结果会用「剧名第」补查最多 2 组关键词，补查单点失败不影响其余结果合并。suggest 无结果或失败时仍走原有官网 API 与 SSR 兜底。
+- 不引入上游全局风控熔断对搜索入口的短路：自用本就没有 hongguoCooldownUntil 级搜索短路，App 主接口风控只影响该次 App 请求，后续连续搜索与 suggest 均照常执行；不吸收上游 dan-any v3、device-identity-util 自生成设备轮换、content_type=1003 过滤或其它 hongguo 改动，保留自用弹幕解析与身份 request 逻辑。
+- 回归：upstream-source-fixes.test.js 更新搜索回退调用序列断言，并新增 App 空响应/抛错触发 suggest、多季兄弟词补查合并去重与补查失败容错、App 风控后连续两次搜索仍走 suggest 三项单测。
+
 ## 正片「局」标题保护与日志凭据参数脱敏
 
 - 默认分集标题过滤（EPISODE_TITLE_FILTER）的「局」规则由宽泛黑名单改为上游 #615（4032603）的 71 词综艺明确词表：「坦白局/解忧局/饭局/酒局」等花絮仍过滤，而《新聊斋》「婚礼直接变杀局」以及「大局/情报局/邮局/局长/破局」等正片标题不再被默认误杀（该过滤不受 enableAnimeEpisodeFilter 开关控制）。只取 envs.js 正则与测试，不吸收上游同提交的字典/README 改动；自定义 EPISODE_TITLE_FILTER 覆盖逻辑不变。
