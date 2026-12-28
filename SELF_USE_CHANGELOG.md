@@ -1,3 +1,10 @@
+## B站网页 UA/Referer 统一与未登录 WBI 密钥修复
+
+- 选择性吸收上游 #625（Loon 插件 PR）内独立的三笔 B 站修复（`cd331bae`、`b06943c8`、`6cd88a0d`）。此前因按「Loon 不适用」整体跳过 #625，漏掉了夹带其中的 B 站修复；本次不引入 Loon 插件改动，也不引入 #621 的 `dm/web/view` 分段重构、creator API 通道或 dan-any 3.x。
+- 新增 `BILIBILI_WEB_USER_AGENT`（Chrome/131 桌面浏览器 UA）与 `BILIBILI_WEB_REFERER`（`https://www.bilibili.com/`）常量：替换 b23.tv 短链解析、`_getWbiMixinKey` nav 请求、WBI 搜索、番剧详情/section、XML 弹幕兜底与港澳台反代搜索中原有的 Chrome/120 及过短的 `"Mozilla/5.0"`；App 反代搜索 `"Mozilla/5.0 Android"` 保持不变。
+- 分段弹幕 `seg.so` 请求（`getEpisodeSegmentDanmu`）在原有 UA 基础上补齐 `Referer: https://www.bilibili.com/`，降低 B 站风控拒绝概率。
+- 修复未登录 WBI 密钥误回退：B 站未登录时 `nav` 返回 `code=-101` 但仍下发有效 `data.wbi_img` 密钥，原实现 `code !== 0` 直接返回写死的旧 mixin key（`dba4a592...`）导致 WBI 签名失效；现改为校验 `imgKey + subKey` 长度（不足 64 才回退 fallback 且不写缓存），配 Cookie 与无 Cookie 均可正确使用真实密钥。
+- 回归与验证：新增 `danmu_api/bilibili-web-ua.test.js`（3 项：分段请求 UA/Referer、未登录 `code=-101` 使用真实 `wbi_img` 密钥并写缓存、无有效 `wbi_img` 回退 fallback），全量 `npm test` 504 项全通过。本机无 Cookie 联网实测：拿到真实 mixin key（非 fallback），搜索「凡人修仙传」返回 `ss28747`，分段列表 4 段，首段 `seg.so` 拉到 1520 条真实弹幕。
 ## 接入动漫共和国与囧次元源（上游 1.23.0 选择性吸收）
 
 - 从上游 1.23.0（PR #621，提交 `14b418f`；上游 `main` HEAD `81c7bb1`）移植动漫共和国（`dongmanguo`）与囧次元（`jcy`）两源及其私有协议/加密模块（`dongmanguo-esdk.js`、`jcy-esdk.js`），并接入 `registry.js`、`policy.js`、`envs.js`（`ALLOWED_PLATFORMS`/`ALLOWED_SOURCES`/`MERGE_ALLOWED_SOURCES`）、`common-util.js` 来源后缀与平台标记、日志元数据与控制台来源名。
