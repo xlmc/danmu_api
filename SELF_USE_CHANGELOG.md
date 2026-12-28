@@ -1,3 +1,9 @@
+## 正片「局」标题保护与日志凭据参数脱敏
+
+- 默认分集标题过滤（EPISODE_TITLE_FILTER）的「局」规则由宽泛黑名单改为上游 #615（4032603）的 71 词综艺明确词表：「坦白局/解忧局/饭局/酒局」等花絮仍过滤，而《新聊斋》「婚礼直接变杀局」以及「大局/情报局/邮局/局长/破局」等正片标题不再被默认误杀（该过滤不受 enableAnimeEpisodeFilter 开关控制）。只取 envs.js 正则与测试，不吸收上游同提交的字典/README 改动；自定义 EPISODE_TITLE_FILTER 覆盖逻辑不变。
+- 日志脱敏 hideSensitiveInfo 新增 URL query 与独立 key=value 片段中的凭据参数值遮蔽（token/access_token/refresh_token/api_key/apikey/key/cookie/password/auth/authorization/sign/signature/sig/secret 等替换为 ***），保留参数名与非敏感参数及 URL 结构；原有加密环境变量原值脱敏保持有效，无新增依赖，不吸收上游 #596 的 SSRF/undici/proxy 改动。
+- 回归：upstream-source-fixes.test.js 与 log-visibility.test.js 补充词表保留/命中、URL 与非 URL 凭据遮蔽、普通参数不误伤及重复脱敏幂等用例。
+
 ## 人物表语义查找与已确认身份复用
 
 - 已确认 TMDB 身份（匹配/搜索得到 `tmdbIdentity`）直接按 ID 取演员表，不再用带来源后缀的标题重新搜索；身份同时回写缓存，后续仅凭标题的请求复用同一身份，避免再因标题差异匹配失败。

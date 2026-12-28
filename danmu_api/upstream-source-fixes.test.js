@@ -699,3 +699,18 @@ test('默认分集过滤保留邮局正片并过滤熟人局', () => {
   assert.equal(filter.test('去邮局帮妈妈寄信'), false);
   assert.equal(filter.test('奔跑吧熟人局'), true);
 });
+
+test('resolveEpisodeTitleFilter 词表过滤综艺花絮“局”并保留剧情“局”标题', () => {
+  Globals.init({ EPISODE_TITLE_FILTER: '' });
+  try {
+    const filter = Envs.resolveEpisodeTitleFilter();
+    for (const title of ['坦白局', '复盘局', '火锅局', '第6期解忧局:一碗酱油', '烧烤局', '饭局', '酒局', '熟人局', '盲问局', '第1集 坦白局']) {
+      assert.equal(title.replace(filter, ''), '', `${title} 应命中过滤`);
+    }
+    for (const title of ['06:美人首(六) 假公主是剥皮恶鬼？婚礼直接变杀局', '婚礼直接变杀局', '大局已定', '局中局', '火星情报局', '邮局', '局长', '破局者', '第10集 大结局']) {
+      assert.equal(title.replace(filter, ''), title, `${title} 应保留`);
+    }
+  } finally {
+    Globals.init({});
+  }
+});

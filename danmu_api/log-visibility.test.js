@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { getLogMetadata } from './utils/log-metadata-util.js';
 import { log, logEvent } from './utils/log-util.js';
 import { runWithMatchTrace, traceMatchStep } from './utils/match-trace-util.js';
-import { Globals } from './configs/globals.js';
+import { Globals, globals } from './configs/globals.js';
 import { handleRequest } from './worker.js';
 import vm from 'node:vm';
 import { logviewJsContent } from './ui/js/logview.js';
@@ -135,4 +135,30 @@ test('log UI keeps debug entries and filters them independently', () => {
   vm.runInContext("let logs = [normalizeLogEntry({level:'debug',message:'[system] detail'},0), normalizeLogEntry({level:'info',message:'[system] summary'},1)]; logViewState.level = 'debug';", context);
   assert.equal(vm.runInContext('filterLogEntries().length', context), 1);
   assert.equal(vm.runInContext('filterLogEntries()[0].type', context), 'debug');
+});
+
+test('hideSensitiveInfo 遮蔽 URL query 与 key=value 凭据且不误伤普通参数或正文', t => {
+  Globals.init({ LOG_LEVEL: 'info' });
+  Globals.logBuffer = [];
+  t.mock.method(console, 'info', () => {});
+  try {
+    globals.originalEnvVars = { CUSTOM_SECRET: 'env-secret-value-123' };
+    globals.accessedEnvVars = { CUSTOM_SECRET: '********************' };
+    const url = 'https://api.example.com/search?token=abc123&foo=bar&api_key=sk-live-999&cookie=session%3Dxyz&apikey=k2&key=k3&sign=s4&access_token=at5&refresh_token=rt6&password=pw7#frag';
+    log('info', '请求 ' + url + '；补充 token=plain-secret 与 secret=plain-secret-2，另见 env-secret-value-123');
+    const logged = Globals.logBuffer.at(-1).message;
+    assert.ok(logged.includes('https://api.example.com/search?token=***&foo=bar&api_key=***&cookie=***&apikey=***&key=***&sign=***&access_token=***&refresh_token=***&password=***#frag'));
+    assert.ok(logged.includes('补充 token=*** 与 secret=***'));
+    assert.ok(logged.includes('另见 ********************'));
+    assert.ok(!logged.includes('abc123') && !logged.includes('plain-secret') && !logged.includes('session%3Dxyz'));
+
+    const plain = 'monkey=see&keyword=cat&tokenize=word&signature_method=hmac&author=bob 正文提到 token 与签字，不遮蔽普通词';
+    log('info', plain);
+    assert.equal(Globals.logBuffer.at(-1).message, plain);
+
+    log('info', logged);
+    assert.equal(Globals.logBuffer.at(-1).message, logged);
+  } finally {
+    Globals.init({});
+  }
 });
