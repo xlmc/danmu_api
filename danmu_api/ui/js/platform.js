@@ -63,9 +63,8 @@ function psPlatformLabel(key) {
 }
 
 function psIsValidKey(key) {
-    return typeof key === 'string' && /^[A-Za-z0-9_]+$/.test(key);
+    return PS_ALL_PLATFORMS.some(function (p) { return p.key === key; });
 }
-
 function psToast(message, type) {
     if (typeof document === 'undefined' || !document.createElement) return;
     let container = document.getElementById('hm-toast-container');
@@ -219,6 +218,9 @@ function psBuildModelFromConfig(config) {
     if (!enabled.length) {
         enabled = psParseListInput(psExtractConfigValue(config, 'SOURCE_ORDER'));
     }
+    const validSet = {};
+    PS_ALL_PLATFORMS.forEach(function (p) { validSet[p.key] = true; });
+    enabled = enabled.filter(function (k) { return validSet[k]; });
     const enabledSet = {};
     enabled.forEach(function (k) { enabledSet[k] = true; });
     if (!enabled.length) {
@@ -241,7 +243,7 @@ function psBuildModelFromConfig(config) {
     else platOrderStr = platOrderRawVal == null ? '' : String(platOrderRawVal);
     platOrderStr = platOrderStr.trim();
     const isAuto = !platOrderStr || platOrderStr.toLowerCase() === 'auto';
-    const customOrderGroups = isAuto ? [] : psParseGroupsInput(platOrderRawVal);
+    const customOrderGroups = isAuto ? [] : psParseGroupsInput(platOrderRawVal).map(function (g) { return g.filter(function (k) { return validSet[k]; }); }).filter(function (g) { return g.length; });
 
     const groups = [];
     if (!isAuto && customOrderGroups.length) {

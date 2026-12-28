@@ -709,6 +709,37 @@ function useConfiguredMergeOrder() {
     renderValueInput({ ...item, value: groups.join(',') });
 }
 
+function normalizeSelectedGroupValues(stringValue, currentKey, options) {
+    if (!stringValue) return [];
+    var isGroupKey = currentKey === 'PLATFORM_ORDER' || currentKey === 'ANIME_PLATFORM_ORDER';
+    var isSourceKey = currentKey === 'SOURCE_ORDER' || isGroupKey;
+    var result = [];
+    stringValue.split(',').forEach(function(part) {
+        var v = part.trim();
+        if (!v) return;
+        if (v.toLowerCase() === 'auto') {
+            if (isGroupKey && result.indexOf("auto") === -1) result.push("auto");
+            return;
+        }
+        if (isGroupKey) {
+            var members = [];
+            v.split('&').forEach(function(p) {
+                var k = platformNameAliases[p.trim()] || p.trim();
+                if (options.includes(k) && members.indexOf(k) === -1) members.push(k);
+            });
+            if (!members.length) return;
+            var label = members.join('&');
+            if (result.indexOf(label) === -1) result.push(label);
+        } else if (isSourceKey) {
+            var key = platformNameAliases[v] || v;
+            if (options.includes(key) && result.indexOf(key) === -1) result.push(key);
+        } else if (result.indexOf(v) === -1) {
+            result.push(v);
+        }
+    });
+    return result;
+}
+
 // 渲染值输入控件
 function renderValueInput(item) {
     const container = document.getElementById('value-input-container');
@@ -792,10 +823,7 @@ function renderValueInput(item) {
         // 确保value是字符串类型后再进行split操作
         const stringValue = typeof value === 'string' ? value : String(value || '');
         // 排序配置中重复项没有语义，渲染时顺便清理历史脏数据。
-        const selectedValues = stringValue
-            ? [...new Set(stringValue.split(',').map(v => v.trim()).filter(v => v)
-                .map(v => v.toLowerCase() === 'auto' ? 'auto' : (currentKey === 'PLATFORM_ORDER' || currentKey === 'ANIME_PLATFORM_ORDER' ? [...new Set(v.split('&').map(p => p.trim()).map(p => platformNameAliases[p] || p))].join('&') : v)))]
-            : [];
+        const selectedValues = normalizeSelectedGroupValues(stringValue, currentKey, options);
 
         // 检查是否为 SOURCE_ORDER，如果是则不显示合并模式
         const shouldShowMergeMode = currentKey === 'MERGE_SOURCE_PAIRS';
