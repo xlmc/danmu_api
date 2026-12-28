@@ -398,3 +398,25 @@ test('NodeHandler 无 config/.env 时首次页面保存自动初始化并持久�
     else fs.rmSync(envFile, { force: true });
   }
 });
+
+test('UI 平台设置过滤 .env 中遗留的非平台 key（如 tmdb/xigua），不会回写成脏标签', async () => {
+  const { systemSettingsJsContent } = await import('./ui/js/systemsettings.js');
+  const { platformJsContent } = await import('./ui/js/platform.js');
+  const assertFnOk = (src, label) => { assert.doesNotThrow(() => new Function(src), label + ' syntax'); };
+  assertFnOk(systemSettingsJsContent, 'systemSettings');
+  assertFnOk(platformJsContent, 'platform');
+  const start = systemSettingsJsContent.indexOf('function normalizeSelectedGroupValues(');
+  assert.ok(start > 0);
+  let depth = 0, end = -1;
+  const open = systemSettingsJsContent.indexOf('{', start);
+  for (let i = open; i < systemSettingsJsContent.length; i++) {
+    if (systemSettingsJsContent[i] === '{') depth++;
+    else if (systemSettingsJsContent[i] === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+  }
+  const fnCode = systemSettingsJsContent.slice(start, end);
+  const norm = new Function('platformNameAliases', 'return (' + fnCode + ');')({});
+  const opts = ['bilibili', 'bahamut', 'tencent', 'youku'];
+  assert.deepEqual(Array.from(norm('tmdb,bilibili,tmdb,xigua,bahamut', 'SOURCE_ORDER', opts)), ['bilibili', 'bahamut']);
+  assert.deepEqual(Array.from(norm('tmdb&bilibili,xigua,youku&bilibili,bahamut,auto', 'PLATFORM_ORDER', opts)), ['bilibili', 'youku&bilibili', 'bahamut', 'auto']);
+  assert.deepEqual(Array.from(norm('tmdb,bahamut,xigua', 'ANIME_PLATFORM_ORDER', opts)), ['bahamut']);
+});
