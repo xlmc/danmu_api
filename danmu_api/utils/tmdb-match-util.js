@@ -100,7 +100,8 @@ export function filterTmdbMatchCandidates(animes, identity, mapping = null, save
     const candidateSeason = extractSeasonNumberFromAnimeTitle(anime.animeTitle).season;
     const expectedYear = identity.mediaType === 'movie' ? identity.year :
       candidateSeason ? identity.seasons?.find(item => item.season === candidateSeason)?.year : identity.seasonYear;
-    if (workIdentityConflict(anime, { year: expectedYear, mediaType: identity.mediaType, tmdbIdentity: identity })) return false;
+    if (workIdentityConflict(anime, { year: expectedYear, mediaType: identity.mediaType, tmdbIdentity: identity },
+      identity.mediaType === 'movie' ? { allowAnimeCategoryForMovie: true } : undefined)) return false;
     const type = String(anime.type || '').toLowerCase();
     if (identity.mediaType === 'tv' && ['movie', '电影'].includes(type)) return false;
     if (identity.mediaType === 'movie' && ['tv', 'tvseries', 'tv_series', '电视剧'].includes(type)) return false;

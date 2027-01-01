@@ -143,13 +143,14 @@ async function handleRequestBody(req, env, deployPlatform, clientIp) {
       keyword: url.searchParams.get('keyword'), fileName: url.searchParams.get('fileName'),
       season: url.searchParams.get('season'), episode: url.searchParams.get('episode'),
       userAgent: req.headers.get('user-agent'), clientIp }));
-    return searchAnime(url, null, null, null, null, false, null, null, null, clientIp);
+    return searchAnime(url, null, null, null, null, false, null, null, null, clientIp, null, { manualSearch: true });
   }
 
   // GET /api/v2/search/episodes
   if (path === "/api/v2/search/episodes" && method === "GET") {
     log('info', '[system] [player-request] ' + JSON.stringify({ method, endpoint: path,
       anime: url.searchParams.get('anime'), episode: url.searchParams.get('episode'),
+      tmdbId: url.searchParams.get('tmdbId'), tmdbIdType: url.searchParams.get('tmdbIdType'), season: url.searchParams.get('season'),
       userAgent: req.headers.get('user-agent'), clientIp }));
     return searchEpisodes(url, clientIp);
   }
@@ -203,6 +204,7 @@ async function handleRequestBody(req, env, deployPlatform, clientIp) {
       cleanupExpiredIPs(now);
       const recent = (globals.requestHistory.get(clientIp) || []).filter(time => now - time <= 60000);
       if (recent.length >= globals.rateLimitMaxRequests) {
+        log("warn", "[system] [comment] 触发弹幕接口限流 429 " + JSON.stringify({ clientIp, recentCount: recent.length, limit: globals.rateLimitMaxRequests, commentId, byUrl: Boolean(videoUrl) }));
         return jsonResponse({ errorCode: 429, success: false, errorMessage: 'Too many requests, please try again later' }, 429);
       }
       recent.push(now);

@@ -2,7 +2,7 @@ import { globals } from '../configs/globals.js';
 import { log as baseLog } from './log-util.js';
 import { addAnime } from './cache-util.js';
 import { simplized } from '../utils/zh-util.js';
-import { stripNonTitleChars, convertChineseNumber, extractAnimeTitle, extractYear, normalizeTitleForMatch } from '../utils/common-util.js';
+import { stripNonTitleChars, convertChineseNumber, extractAnimeTitle, extractYear, normalizeTitleForMatch, isPromoBlurbTitle } from '../utils/common-util.js';
 import { isSupportedSource, sourceForUrl } from '../sources/policy.js';
 import { isVarietyBonusTitle, varietyKey } from './episode-category-util.js';
 
@@ -1194,6 +1194,9 @@ function getSpecialEpisodeType(title) {
     return null;
 }
 
+// 非正片内容（预告/花絮/宣传/解说等）识别：仅用于阻断其与正片错误配对，不改变 isPV/isSpecial 语义
+const NON_FEATURE_EPISODE_RE = /预告|預告|片花|特辑|特輯|花絮|幕后|幕後|彩蛋|番外|特别篇|特別篇|访谈|專訪|采访|专访|解说|解說|解析|影评|影評|点评|點評|盘点|盤點|混剪|速看|速览|速覽|看点|看點|高光|回顾|回顧|名场面|名場面|片段|宣传|宣傳|概念片|先导片|先導片|推广曲|推廣曲|主题曲|主題曲|片头曲|片頭曲|片尾曲|片尾曲|定档|定檔|开机|開機|杀青|殺青|首映|发布会|發布會|路演|战报|戰報|票房|(?:^|[^a-z])(?:pv|trailer|teaser|mv)(?:[^a-z]|$)/i;
+
 /**
  * 提取集数信息 (Episode Info Extraction)
  * @param {string} title      - 集标题
@@ -1204,6 +1207,7 @@ function extractEpisodeInfo(title, sourceName = '') {
     const t           = cleanText(title || '');
     const isMovie     = RegexStore.Episode.MOVIE_CHECK.test(t);
     const isPV        = RegexStore.Episode.PV_CHECK.test(t);
+    const isNonFeature = isPV || NON_FEATURE_EPISODE_RE.test(t) || isPromoBlurbTitle(title || '');
     let num    = null, season = null;
     const specialTypeTag = getSpecialEpisodeType(title);
     const isSpecial      = isPV || !!specialTypeTag || RegexStore.Episode.SPECIAL_CHECK.test(t);
@@ -1223,7 +1227,7 @@ function extractEpisodeInfo(title, sourceName = '') {
             if (weakPrefixMatch) num = parseFloat(weakPrefixMatch[1]);
         }
     }
-    return { isMovie, num, isSpecial, isPV, season };
+    return { isMovie, num, isSpecial, isPV, isNonFeature, season };
 }
 
 /**
@@ -3110,6 +3114,7 @@ async function processMergeTask(params) {
                         for (const pIdx of pSpecialIndices) {
                             const pTitle = getTempTitle(filteredPLinksWithIndex[pIdx].link.title || filteredPLinksWithIndex[pIdx].link.name, redundantP);
                             const infoP  = extractEpisodeInfo(pTitle, currentPrimarySource);
+                            if (Boolean(infoS.isNonFeature) !== Boolean(infoP.isNonFeature)) continue; // 非正片与正片不互通
                             if (infoS.isPV !== infoP.isPV) continue; // PV 与非 PV 不互通
                             const sim    = calculateSimilarity(cleanEpS, cleanEpisodeText(pTitle));
                             if (sim > bestSim) { bestSim = sim; bestPIdx = pIdx; }
@@ -3163,6 +3168,15 @@ async function processMergeTask(params) {
                         if (infoS.isPV && !specialP) {
                             mappingEntries.push({ idx: orphanItem.relativeIndex, text: `   [略过] ${pTitleShort} =/= ${sTitleShort} (PV不匹配正片)` });
                             orphanedEpisodes.push(orphanItem);
+                            continue;
+                        }
+                        // 非正片（宣传/花絮/预告等）与正片不互通，避免宣传短视频弹幕配到正片
+                        if (Boolean(infoS.isNonFeature) !== Boolean(infoP.isNonFeature)) {
+                            mappingEntries.push({ idx: orphanItem.relativeIndex, text: `   [略过] ${pTitleShort} =/= ${sTitleShort} (非正片与正片不匹配)` });
+                            continue;
+                        }
+                        if (infoS.isPV !== infoP.isPV) {
+                            mappingEntries.push({ idx: orphanItem.relativeIndex, text: `   [略过] ${pTitleShort} =/= ${sTitleShort} (PV与正片不匹配)` });
                             continue;
                         }
                         // 特殊集类型不一致
