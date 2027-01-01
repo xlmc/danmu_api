@@ -181,7 +181,15 @@ export function buildTypePlatformPlan({
 
   if (typeKind === 'non-anime') {
     if (excluded.length) {
-      return { ...base, applied: true, excludedSources: excluded, reason: `非动漫剧集排除平台: ${excluded.join(',')}` };
+      const excludedSet = new Set(excluded);
+      return {
+        ...base,
+        applied: true,
+        platformOrder: filterOrderExcluding(baseOrder, excludedSet),
+        excludedSources: excluded,
+        fallbackStages: [{ platformOrder: [excluded.join('&'), null], excludedSources: [], onlySources: excluded }],
+        reason: `非动漫剧集首阶段排除 ${excluded.join(',')}，未命中再补搜`
+      };
     }
     return { ...base, reason: '非动漫剧集未配置排除平台' };
   }

@@ -189,14 +189,32 @@ export function candidateMediaType(candidate) {
   return matchMediaType(category);
 }
 
+// 宣传长句（预告文案、问答式标题等）不属于正片分集
+export function isPromoBlurbTitle(value) {
+  const text = String(value || '').replace(/^【[^】]*】\s*/, '').trim();
+  if (text.length <= 10) return false;
+  return /^《[^》]{1,30}》\s*[：:]/.test(text) ||
+    /谁.*谁/.test(text) ||
+    (/到底/.test(text) && /[?？]/.test(text)) ||
+    /即将相撞|将归来|定档\s*\d/.test(text);
+}
+
 // 主源、缓存与投稿都拒绝明确的年份、类型与作品 ID 冲突。
-export function workIdentityConflict(candidate, target) {
+export function workIdentityConflict(candidate, target, options = {}) {
   const typeText = [candidate.type, candidate.typeDescription, candidate.animeTitle || candidate.title].join(' ');
   const animation = /动漫|番剧|动画|\banime\b/i.test(typeText);
   if (target.tmdbIdentity?.isAnimation === true && !animation &&
       (candidate.isAnimation === false || /短剧|综艺|真人|实拍|\b(?:drama|variety)\b/i.test(typeText))) return 'animation-mismatch';
   const mediaType = candidateMediaType(candidate);
-  if (target.mediaType && mediaType && target.mediaType !== mediaType) return 'type-mismatch';
+  if (target.mediaType && mediaType && target.mediaType !== mediaType) {
+    const categoryText = [candidate.type, candidate.typeDescription].join(' ');
+    // TMDB 可能把动画电影归为电影，而源站把它标成动漫；仅对电影放宽动漫类目。
+    const animeCategoryForMovie = options.allowAnimeCategoryForMovie === true &&
+      target.mediaType === 'movie' && mediaType === 'tv' &&
+      /动漫|动画|anime/i.test(categoryText) &&
+      !/电视剧|剧集|tvseries|综艺|纪录片/i.test(categoryText);
+    if (!animeCategoryForMovie) return 'type-mismatch';
+  }
   const key = candidate.tmdbIdentity?.key;
   if (target.tmdbIdentity && key && key !== target.tmdbIdentity.key) return 'tmdb-mismatch';
   const year = Number(String(candidate.startDate || '').slice(0, 4)) || extractYear(candidate.animeTitle || candidate.title || '');
