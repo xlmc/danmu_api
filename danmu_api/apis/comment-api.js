@@ -19,6 +19,7 @@ import { resolveOffsetRule, applyOffset, stripLinkOffset, offsetDuration } from 
 import { extractEpisodeTitle, titleMatches, extractAnimeInfo } from "../utils/common-util.js";
 import { getDomesticPersonMetadataForTitle, mergePersonMetadata } from "../utils/tmdb-util.js";
 import { shouldBlockDomesticCelebrities, getCurrentWorkFilterTitles } from '../utils/person-filter-exclusion-util.js';
+import { PersonFilterIncompleteError, isPersonFilterIncompleteError, personFilterIncompleteResponse } from '../utils/person-filter-error.js';
 import { mergeDanmakuList, MERGE_DELIMITER, sanitizeUrl, normalizeMergedSourceUrl } from "../utils/merge-util.js";
 
 
@@ -31,12 +32,19 @@ const PENDING_DANMAKU_REQUESTS = new Map();
 // TMDB 常只有 11~15 个演员、0 个角色），所以等首轮来源跑完再过滤。等待从请求开头算起，
 // 弹幕下载与人物查询并行，冷缓存首集最多多等十几秒，之后直接走本地人物缓存。
 const PERSON_FILTER_METADATA_OPTIONS = { budgetMs: 12000 };
+const PERSON_FILTER_STRICT_BUDGET_MS = 12000;
 
 // 动漫首批演员/角色名单发布后即可先过滤，不必等满百度/维基多轮串行；国产剧保持等完整名单防漏演员。
+// 严格模式（PERSON_FILTER_REQUIRE_COMPLETE 且开启人物屏蔽）不提前按首批名单返回，必须等完整名单或预算耗尽后由过滤层拒绝。
 function personFilterOptionsForAnime(animeTitle, anime = null) {
   const isAnime = anime?.tmdbIdentity?.isAnimation === true
     || isAnimeWorkType(anime?.type || anime?.typeDescription)
     || classifyByTitleMarkers(animeTitle) === 'anime';
+  const strict = Boolean(globals.personFilterRequireComplete) && Boolean(globals.blockDomesticCelebrities);
+  if (strict) {
+    const animeBudget = Number(globals.animePersonFilterBudgetMs) || 0;
+    return { budgetMs: Math.max(animeBudget, PERSON_FILTER_STRICT_BUDGET_MS), awaitNames: false, requireComplete: true };
+  }
   if (isAnime) return { budgetMs: globals.animePersonFilterBudgetMs || 3000, awaitNames: true };
   return PERSON_FILTER_METADATA_OPTIONS;
 }
@@ -112,6 +120,10 @@ async function filterDomesticComments(danmus, animeTitle, pendingMetadata = null
     metadata = await (pendingMetadata || getDomesticPersonMetadataForTitle(animeTitle, { ...personFilterOptionsForAnime(animeTitle, anime), ...filterIdentity(anime) }));
     // 下载/补充弹幕期间名单可能已更新；这里只读最新快照，不再次等待网络。
     metadata = mergePersonMetadata(metadata, await getDomesticPersonMetadataForTitle(animeTitle, { cachedOnly: true, ...filterIdentity(anime) }));
+  }
+  if (blockCelebrities && Boolean(globals.personFilterRequireComplete) && metadata.complete !== true) {
+    log('warn', `[system] [danmu] [person-filter] 「${animeTitle}」人物名单不完整（状态 ${metadata.status}），严格模式拒绝返回未完整过滤的弹幕`);
+    throw new PersonFilterIncompleteError();
   }
 
   const blockedNames = blockCelebrities ? metadata.names : [];
@@ -376,6 +388,7 @@ export function getComment(path, queryFormat, segmentFlag, clientIp, includeDura
     } catch (error) {
       logEvent('warn', 'comment.failure', '[system] [comment-timing] 弹幕请求失败',
         { commentId, reason: error.message, durationMs: Math.round(performance.now() - started) });
+      if (isPersonFilterIncompleteError(error)) return personFilterIncompleteResponse();
       throw error;
     }
   });
@@ -600,7 +613,7 @@ async function getCommentByUrlResponse(videoUrl, queryFormat, segmentFlag, inclu
     const animeTitle = await resolveFilterTitle(videoUrl, animeTitleHint);
     const filterAnime = resolveFilterAnime(videoUrl, animeTitle);
     const pendingMetadata = !segmentFlag && animeTitle && await shouldBlockDomesticCelebrities(animeTitle)
-      ? getDomesticPersonMetadataForTitle(animeTitle, filterIdentity(filterAnime)) : null;
+      ? getDomesticPersonMetadataForTitle(animeTitle, { ...personFilterOptionsForAnime(animeTitle, filterAnime), ...filterIdentity(filterAnime) }) : null;
 
 
     // 验证URL格式
@@ -681,6 +694,7 @@ async function getCommentByUrlResponse(videoUrl, queryFormat, segmentFlag, inclu
   } catch (error) {
     // 处理异常
     log("error", `[system] [LogVar-API] Failed to process comment by URL request: ${error.message}`);
+    if (isPersonFilterIncompleteError(error)) return personFilterIncompleteResponse();
     return jsonResponse(
       { errorCode: 500, success: false, errorMessage: "Internal server error", count: 0, comments: [] },
       500
@@ -715,7 +729,7 @@ async function getSegmentCommentResponse(segment, queryFormat) {
     const animeTitle = await resolveFilterTitle(workUrl, segment.animeTitle || context?.animeTitle);
     const filterAnime = resolveFilterAnime(workUrl, animeTitle);
     const pendingMetadata = animeTitle && await shouldBlockDomesticCelebrities(animeTitle)
-      ? getDomesticPersonMetadataForTitle(animeTitle, filterIdentity(filterAnime)) : null;
+      ? getDomesticPersonMetadataForTitle(animeTitle, { ...personFilterOptionsForAnime(animeTitle, filterAnime), ...filterIdentity(filterAnime) }) : null;
 
     log("info", `[system] [segmentcomment] Processing segment comment request for URL: ${url}`);
 
@@ -759,6 +773,7 @@ async function getSegmentCommentResponse(segment, queryFormat) {
   } catch (error) {
     // 处理异常
     log("error", `[system] [segmentcomment] Failed to process segment comment request: ${error.message}`);
+    if (isPersonFilterIncompleteError(error)) return personFilterIncompleteResponse();
     return jsonResponse(
       { errorCode: 500, success: false, errorMessage: "Internal server error", count: 0, comments: [] },
       500

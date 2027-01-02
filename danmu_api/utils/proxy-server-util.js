@@ -23,7 +23,8 @@ export function rewriteProxyRedirectLocation(location, targetUrl, host) {
  * 创建代理服务器 (端口 5321)
  * 处理通用代理请求，支持配置正向代理和请求熔断
  */
-export function createProxyServer() {
+export function createProxyServer({ upstreamTimeoutMs = 30000 } = {}) {
+  const timeoutMs = Number.isFinite(upstreamTimeoutMs) && upstreamTimeoutMs > 0 ? upstreamTimeoutMs : 30000;
   return http.createServer((req, res) => {
     // 使用 new URL 解析参数，逻辑与 url.parse 保持一致
     const reqUrlObj = new URL(req.url, `http://${req.headers.host}`);
@@ -77,39 +78,95 @@ export function createProxyServer() {
         console.log('[Proxy Server] No proxy configured, direct connection');
       }
 
-      const proxyReq = protocol.request(options, (proxyRes) => {
-        const headers = { ...proxyRes.headers };
-        if (REDIRECT_STATUS_CODES.has(proxyRes.statusCode) && headers.location) {
+      let settled = false;
+      let proxyReq = null;
+      let proxyRes = null;
+      let timer = null;
+      const clearTimer = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      };
+      const abortUpstream = () => {
+        if (proxyReq && !proxyReq.destroyed) proxyReq.destroy();
+        if (proxyRes && !proxyRes.destroyed) proxyRes.destroy();
+      };
+      // settled 保证一次请求只会结束一次：客户端中断、超时、网络错误、正常完成互斥。
+      const endWithError = (statusCode, message, err) => {
+        if (settled) return;
+        settled = true;
+        clearTimer();
+        if (err) console.error('Proxy request error:', err);
+        abortUpstream();
+        if (!res.headersSent) {
+          res.writeHead(statusCode, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end(message);
+        } else if (!res.writableEnded) {
+          res.destroy();
+        }
+      };
+
+      proxyReq = protocol.request(options, (upstreamRes) => {
+        proxyRes = upstreamRes;
+        if (settled) {
+          upstreamRes.destroy();
+          return;
+        }
+        const headers = { ...upstreamRes.headers };
+        if (REDIRECT_STATUS_CODES.has(upstreamRes.statusCode) && headers.location) {
           headers.location = rewriteProxyRedirectLocation(headers.location, targetUrl, req.headers.host);
         }
-        res.writeHead(proxyRes.statusCode, headers);
-        proxyRes.pipe(res, { end: true });
+        // 响应头已发出后上游再出错，只能安全终止下游，不能再写状态码/包体。
+        upstreamRes.on('error', (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimer();
+          console.error('Proxy response error:', err);
+          if (!upstreamRes.destroyed) upstreamRes.destroy();
+          if (!res.writableEnded) res.destroy();
+        });
+        res.writeHead(upstreamRes.statusCode, headers);
+        upstreamRes.pipe(res, { end: true });
       });
 
-      // 监听外部触发中断
-      // 当外部触发 abort() 时，这里的 req 会触发 'close'掐断 proxyReq
-      req.on('close', () => {
-        if (!res.writableEnded) {
-          console.log('[Proxy Server] Client disconnected prematurely. Destroying upstream request.');
-          proxyReq.destroy();
-        }
+      // 只监听下游响应的真实中断：请求体读完（req 'close'）并不代表客户端不再需要响应。
+      res.on('finish', () => {
+        settled = true;
+        clearTimer();
       });
+      res.on('close', () => {
+        clearTimer();
+        if (res.writableEnded || settled) return;
+        settled = true;
+        console.log('[Proxy Server] Client disconnected prematurely. Destroying upstream request.');
+        abortUpstream();
+      });
+
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        clearTimer();
+        console.error(`[Proxy Server] Upstream timeout after ${timeoutMs}ms: ${targetUrl}`);
+        abortUpstream();
+        if (res.destroyed || res.writableEnded) return;
+        if (!res.headersSent) {
+          res.writeHead(504, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Proxy Error: upstream timeout');
+        } else {
+          res.destroy();
+        }
+      }, timeoutMs);
 
       proxyReq.on('error', (err) => {
-        // 过滤掉因外部主动断开导致的 ECONNRESET / socket hang up 错误
-        if (req.destroyed || req.aborted || err.code === 'ECONNRESET' || err.message === 'socket hang up') {
-            // 只有当响应还没结束时，才打印一条 Info 级别的日志，证明熔断成功
-            if (!res.writableEnded) {
-                console.log('[Proxy Server] Upstream connection closed (expected behavior due to client interrupt).');
-            }
-            return;
+        // 客户端已中断时 res 'close' 已经处理（settled = true），这里的错误直接忽略。
+        if (settled) return;
+        if (res.destroyed || res.writableEnded) {
+          settled = true;
+          clearTimer();
+          return;
         }
-
-        console.error('Proxy request error:', err);
-        if (!res.headersSent) {
-            res.statusCode = 500;
-            res.end('Proxy Error: ' + err.message);
-        }
+        endWithError(500, 'Proxy Error: ' + err.message, err);
       });
 
       proxyReq.end();

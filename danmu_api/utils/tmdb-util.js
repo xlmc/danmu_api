@@ -376,8 +376,8 @@ export async function getBangumiSeriesCharacterNames(subjectId, onProgress) {
   return { subjectId: Number(subjectId), subjectIds, names: [...names], incomplete };
 }
 
-const emptyPersonMetadata = (status = 'unavailable') => ({ actorNames: [], characterNames: [], names: [], status });
-const copyPersonMetadata = value => ({ ...value, actorNames: value.actorNames.slice(), characterNames: value.characterNames.slice(), names: value.names.slice() });
+const emptyPersonMetadata = (status = 'unavailable') => ({ actorNames: [], characterNames: [], names: [], status, complete: false });
+const copyPersonMetadata = value => ({ ...value, actorNames: value.actorNames.slice(), characterNames: value.characterNames.slice(), names: value.names.slice(), complete: value.complete === true });
 
 export function mergePersonMetadata(...values) {
   const actorNames = [...new Set(values.flatMap(value => value?.actorNames || []))];
@@ -385,7 +385,9 @@ export function mergePersonMetadata(...values) {
   const names = [...new Set([...actorNames, ...characterNames, ...values.flatMap(value => value?.names || [])])];
   return { ...Object.assign({}, ...values), actorNames, characterNames, names,
     status: values.some(value => value?.status === 'ready') ? 'ready' : names.length ? 'partial' : 'unavailable',
-    workTitles: [...new Set(values.flatMap(value => value?.workTitles || []))] };
+    workTitles: [...new Set(values.flatMap(value => value?.workTitles || []))],
+    // 只要任一输入是曾完整取得的快照，合并后的并集就至少涵盖该完整快照。
+    complete: values.some(value => value?.complete === true) };
 }
 
 async function readCachedPersonMetadata(cacheKey, searchTitle, identityOverride = null) {
@@ -400,25 +402,38 @@ async function readCachedPersonMetadata(cacheKey, searchTitle, identityOverride 
   if (identity && credits && sources.has('wiki') && (!animation || sources.has('bangumi'))
       && !identityStale && providers.every(source => !source.stale)
       && metadata.actorNames.length && metadata.characterNames.length) metadata.status = 'ready';
+  // 严格门禁用的完整快照：身份已定，credits/wiki/baidu 都曾有完整结果（动画还须 bangumi），
+  // 且演员、角色并集均非空。不看 stale：过期或本次刷新失败但曾完整的结果仍可兜底；
+  // 只有 partial 的旧条目 complete=false，不可当完整快照使用。
+  metadata.complete = Boolean(identity && credits?.complete === true && sources.get('wiki')?.complete === true
+    && sources.get('baidu-v2')?.complete === true && (!animation || sources.get('bangumi')?.complete === true)
+    && metadata.actorNames.length && metadata.characterNames.length);
   return metadata;
 }
 
 // awaitNames: 只要先拿到一批人名就返回，用于弹幕过滤——冷缓存下拿到身份与演员表（约 1~3 秒）即可先拦一轮，
 // 不必等别名、百科等补充来源跑完；其余调用方仍等完整名单或预算耗尽。
-async function waitForPersonMetadata(state, title, budgetMs, awaitNames = false) {
+async function waitForPersonMetadata(state, title, budgetMs, awaitNames = false, requireComplete = false) {
+  // 严格模式已有完整快照（含 pending 期间 readCached 发布的完整旧值）时立即复用，不被慢刷新拖住。
+  if (requireComplete && state.value.complete === true) return copyPersonMetadata(state.value);
   let timer;
   try {
-    const named = awaitNames && state.namesReady.then(() => {
+    // 严格模式忽略 awaitNames 的提前返回：等到完整快照发布、后台 task 结束或预算耗尽。
+    const named = !requireComplete && awaitNames && state.namesReady.then(() => {
       log('info', `[system] [person-metadata] 「${title}」先取得演员 ${state.value.actorNames.length} 个、角色 ${state.value.characterNames.length} 个，立即用于本次过滤；剩余来源继续补齐缓存`);
       return state.value;
     });
+    const completeReady = requireComplete && state.completeReady ? state.completeReady.then(() => state.value) : null;
     const timeout = new Promise(resolve => {
       timer = setTimeout(() => {
         log('warn', `[system] [person-metadata] 「${title}」等待达到 ${budgetMs}ms，先使用演员 ${state.value.actorNames.length} 个、角色 ${state.value.characterNames.length} 个；剩余查询继续补齐缓存`);
         resolve(state.value);
       }, budgetMs);
     });
-    return copyPersonMetadata(await Promise.race(named ? [state.task, named, timeout] : [state.task, timeout]));
+    const waits = [state.task, timeout];
+    if (named) waits.push(named);
+    if (completeReady) waits.push(completeReady);
+    return copyPersonMetadata(await Promise.race(waits));
   } finally { clearTimeout(timer); }
 }
 
@@ -463,7 +478,7 @@ function explicitPersonCandidate(title, tmdbIdentity) {
   };
 }
 
-export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500, cachedOnly = false, awaitNames = false, tmdbIdentity = null, aliases = [] } = {}) {
+export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500, cachedOnly = false, awaitNames = false, requireComplete = false, tmdbIdentity = null, aliases = [] } = {}) {
   if (!String(title || '').trim()) return emptyPersonMetadata();
 
   const context = personSeasonContext(title);
@@ -485,18 +500,25 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
     if (neg) PERSON_UNAVAILABLE_CACHE.delete(cacheKey);
   }
   if (pending) {
-    return waitForPersonMetadata(pending, title, budgetMs, awaitNames);
+    return waitForPersonMetadata(pending, title, budgetMs, awaitNames, requireComplete);
   }
 
   const state = { value: emptyPersonMetadata(), task: null };
   let resolveNames = null;
+  let resolveComplete = null;
   // 首个非空名单出现时提前唤醒等待方，避免预算耗尽时仍在用空名单过滤。
   state.namesReady = new Promise(resolve => { resolveNames = resolve; });
+  // 完整快照出现时唤醒严格等待方（含缓存读出的完整旧值）。
+  state.completeReady = new Promise(resolve => { resolveComplete = resolve; });
   const publish = (value = {}) => {
     state.value = mergePersonMetadata(state.value, value);
     if (resolveNames && state.value.names.length > 0) {
       resolveNames();
       resolveNames = null;
+    }
+    if (resolveComplete && state.value.complete === true) {
+      resolveComplete();
+      resolveComplete = null;
     }
   };
   const task = (async () => {
@@ -632,11 +654,12 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
       // 为弹幕入口已选中的当前作品补人物信息；不参与作品匹配，也不以 TMDB 身份匹配失败为触发条件。
       // 每次都与百度百科合并名单（各来源只补不覆盖，取去重并集）：多个来源的意义就是拿全名单，
       // 只在缺项时补查会让「TMDB 有 5 个角色但百度有 20 个」这类情况整批丢掉百度独有的角色。
+      let baiduResult = null;
       {
         const baiduYear = context.hasSeason && !dubStrippedMatched ? year : sourceYear;
         // TMDB 已确认是国产作品时，百度条目缺地区字段不再一票否决。
         const trustTmdbRegion = isDomesticTmdbProduction(candidate);
-        const baiduResult = await cachedPersonSource(`${cacheKey}:baidu-v2`,
+        baiduResult = await cachedPersonSource(`${cacheKey}:baidu-v2`,
           async () => {
             let res = null;
             let reason = '';
@@ -667,10 +690,22 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
       if (resolved.characterNames.length === 0 && resolved.actorNames.length === 0) incomplete = true;
       resolved.names = [...new Set([...resolved.actorNames, ...resolved.characterNames])];
       const status = resolved.names.length === 0 ? 'unavailable' : incomplete ? 'partial' : 'ready';
+      // 最终完整性以各来源自身的 complete 标记与最终并集为准；token/部分结果/失败/缺来源均不为 true。
+      const complete = Boolean(candidate
+        && creditsResult.value && creditsResult.complete === true
+        && wikiResult.value && wikiResult.complete === true
+        && baiduResult && baiduResult.value && baiduResult.complete === true
+        && (!isAnimation || (bangumiResult && bangumiResult.value && bangumiResult.complete === true))
+        && resolved.actorNames.length > 0 && resolved.characterNames.length > 0);
       log('info', `[system] [person-metadata] 「${title}」TMDB ${candidate ? `${candidate.media_type}/${candidate.id}${candidate.personSeason ? ` S${candidate.personSeason.number}(${candidate.personSeason.year})` : ''}` : '身份未匹配'}${bangumiSubjectId ? ` + Bangumi ${bangumiSubjectId}` : ''}，演员 ${resolved.actorNames.length} 个，角色 ${resolved.characterNames.length} 个，状态 ${status}`);
       state.value = mergePersonMetadata(state.value, { ...resolved, status,
         workTitles: [searchTitle, candidate?.name, candidate?.original_name, candidate?.title, candidate?.original_title].filter(Boolean) });
       state.value.status = status;
+      state.value.complete = complete;
+      if (complete && resolveComplete) {
+        resolveComplete();
+        resolveComplete = null;
+      }
       if (status === 'unavailable' && state.value.names.length === 0) {
         PERSON_UNAVAILABLE_CACHE.set(cacheKey, { expiresAt: Date.now() + PERSON_UNAVAILABLE_TTL_MS, value: copyPersonMetadata(state.value) });
         while (PERSON_UNAVAILABLE_CACHE.size > 200) PERSON_UNAVAILABLE_CACHE.delete(PERSON_UNAVAILABLE_CACHE.keys().next().value);
@@ -685,7 +720,7 @@ export async function getDomesticPersonMetadataForTitle(title, { budgetMs = 1500
   state.task = task;
   TMDB_ACTOR_NAMES_PENDING.set(cacheKey, state);
   task.finally(() => TMDB_ACTOR_NAMES_PENDING.delete(cacheKey)).catch(() => {});
-  return waitForPersonMetadata(state, title, budgetMs, awaitNames);
+  return waitForPersonMetadata(state, title, budgetMs, awaitNames, requireComplete);
 }
 
 export async function getTmdbDomesticCastNamesForTitle(title) {
