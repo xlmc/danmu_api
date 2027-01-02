@@ -22,7 +22,8 @@ async function initialize() {
               && entry.value.actorNames.length + entry.value.characterNames.length === 0) {
               continue;
             }
-            entries.set(key, entry);
+            // 旧版落盘条目没有 complete 字段：partial=false 视为曾取得完整结果，partial=true 不可补标。
+            entries.set(key, { ...entry, complete: typeof entry.complete === 'boolean' ? entry.complete : !entry.partial });
           }
         }
       }
@@ -67,9 +68,14 @@ export async function readCachedPersonSources(prefix) {
   return new Map([...entries].filter(([key, entry]) => key.startsWith(prefix) && entry.value != null)
     .map(([key, entry]) => [key.slice(prefix.length), {
       value: structuredClone(entry.value),
-      stale: Boolean(entry.partial) || Date.now() >= entry.expiresAt
+      stale: Boolean(entry.partial) || Date.now() >= entry.expiresAt,
+      complete: entryComplete(entry)
     }]));
 }
+
+// complete 表示「曾取得过完整结果」：partial 刷新失败或过期后仍可用于严格兜底，
+// 而只有 partial 的条目永远不可标完整。旧条目的 partial=false 视为旧完整结果。
+const entryComplete = entry => typeof entry.complete === 'boolean' ? entry.complete : !entry.partial;
 
 /** Cache providers independently. Valid stale data returns immediately while one refresh runs. */
 export async function cachedPersonSource(key, loader, usable, complete = () => true, { force = false } = {}) {
@@ -79,12 +85,13 @@ export async function cachedPersonSource(key, loader, usable, complete = () => t
     entries.delete(key);
     entry = null;
   }
-  const good = entry && usable(entry.value);
+  const good = Boolean(entry && usable(entry.value));
+  const previousComplete = good ? entryComplete(entry) : false;
   const now = Date.now();
   const copy = value => value == null ? value : structuredClone(value);
   if (entry && now < Math.max(entry.expiresAt, entry.retryAt) && !force) {
-    if (good) return { value: copy(entry.value), stale: Boolean(entry.partial) || now >= entry.expiresAt };
-    return { value: null, stale: true };
+    if (good) return { value: copy(entry.value), stale: Boolean(entry.partial) || now >= entry.expiresAt, complete: previousComplete };
+    return { value: null, stale: true, complete: false };
   }
   let task = pending.get(key);
   if (!task) {
@@ -103,13 +110,17 @@ export async function cachedPersonSource(key, loader, usable, complete = () => t
             }
           }
         }
-        entries.set(key, { value: copy(value), expiresAt: Date.now() + (partial ? RETRY : DAY), retryAt: 0, partial });
-        return { value, stale: partial };
+        // 合并后的值包含旧完整快照的全部人名，只是本次刷新不完整（stale=true 并 5 分钟重试），
+        // 因此「曾完整」仍为 true；没有旧完整值、只有 partial 的新值绝不标完整。
+        const mergedComplete = Boolean(!partial || (partial && good && previousComplete));
+        entries.set(key, { value: copy(value), expiresAt: Date.now() + (partial ? RETRY : DAY), retryAt: 0, partial, complete: mergedComplete });
+        return { value, stale: partial, complete: mergedComplete };
       } catch (error) {
-        entries.set(key, { value: good ? entry.value : null, expiresAt: good ? entry.expiresAt : 0, partial: true,
-          retryAt: Date.now() + RETRY });
+        // 刷新失败不抹掉旧完整标记；旧值本身仍是 partial 时保持不完整。
+        entries.set(key, { value: good ? copy(entry.value) : null, expiresAt: good ? entry.expiresAt : 0, partial: true,
+          complete: good ? previousComplete : false, retryAt: Date.now() + RETRY });
         log('warn', `[system] [person-metadata] 来源 ${key.split(':').at(-1)} 刷新失败${good ? '，继续使用有效旧名单' : ''}: ${error.message}`);
-        return { value: good ? copy(entry.value) : null, stale: true };
+        return { value: good ? copy(entry.value) : null, stale: true, complete: good ? previousComplete : false };
       } finally {
         while (entries.size > LIMIT) entries.delete(entries.keys().next().value);
         await persist();
@@ -118,7 +129,7 @@ export async function cachedPersonSource(key, loader, usable, complete = () => t
     pending.set(key, task);
     task.finally(() => pending.delete(key)).catch(() => {});
   }
-  if (good && !force) return { value: copy(entry.value), stale: true };
+  if (good && !force) return { value: copy(entry.value), stale: true, complete: previousComplete };
   const result = await task;
   return { ...result, value: copy(result.value) };
 }

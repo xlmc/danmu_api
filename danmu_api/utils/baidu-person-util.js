@@ -1,6 +1,7 @@
 import { parse } from 'parse5';
 import { globals } from '../configs/globals.js';
 import { httpGet } from './http-util.js';
+import { log } from './log-util.js';
 import { simplized } from './zh-util.js';
 import { cachedPersonSource, personCacheIdentity } from './person-source-cache.js';
 
@@ -49,6 +50,52 @@ function isWorkDescription(description, mediaType) {
   if (mediaType === 'tv') return (/剧|动画|动漫/.test(description) || variety) && !movie;
   return movie || /剧|动画|动漫/.test(description) || variety;
 }
+
+// 泛化角色描述（性别、年龄、职业、亲属称谓、路人昵称）直接并入屏蔽名单会误拦普通弹幕，只从角色名中剔除。
+// 明确集合 + 少量保守正则；不做「包含某字」的宽泛匹配。
+const GENERIC_CHARACTER_NAMES = new Set(`
+  男人 女人 男子 女子 男孩 女孩 男生 女生 男童 女童 少年 少女 小孩 孩子 儿童 婴儿
+  老人 老头 老太太 老太 大爷 大妈 大叔 阿姨 叔叔 伯伯 婶婶 小伙子 小伙 姑娘 家长 大人
+  父亲 母亲 爸爸 妈妈 哥哥 姐姐 弟弟 妹妹 儿子 女儿 爷爷 奶奶 外公 外婆 姥爷 姥姥
+  丈夫 妻子 老公 老婆 男朋友 女朋友 男友 女友 前夫 前妻 前男友 前女友 公公 婆婆 岳父 岳母
+  舅舅 舅妈 姑姑 姑父 姨妈 姨父 兄弟 姐妹 爹 娘 父母 阿爸 阿妈 阿公 阿婆 阿哥 阿姐 阿弟 阿妹
+  路人 群众 保安 保镖 警察 医生 护士 司机 服务员 店员 老板 记者 助理 秘书 邻居 同事 同学 朋友
+  陌生人 手下 随从 村民 导演 编剧 主持 主持人 嘉宾 选手 人质 病人 患者 学生 老师 教练 裁判
+  摄像 场务 工头 保姆 管家 大姐头 大姐 大哥
+  瘦子 胖子 高个子 矮个子 小个子 大个子 秃子 瞎子 瘸子 傻子 疯子 呆子 哑巴 结巴 麻子 光头 胖墩 瘦猴 瘦高个 大块头 小不点
+`.split(/\s+/).filter(Boolean));
+// 林父/陈母/老父亲 这类亲属泛称；只匹配整个角色名。
+const KINSHIP_CHARACTER_PATTERN = /^[\p{Script=Han}]{1,2}(?:父|母|父亲|母亲|爸爸|妈妈)$/u;
+// 兔女孩 这类描述性称谓；同样要求整名匹配，保留 小橙/小姜/老宋 等有辨识度的称呼。
+const DESCRIPTIVE_CHARACTER_PATTERN = /^[\p{Script=Han}]{1,2}(?:男孩|女孩|男子|女子|男人|女人|少年|少女|小孩|男童|女童)$/u;
+
+export function isGenericCharacterName(name) {
+  return typeof name === 'string'
+    && (GENERIC_CHARACTER_NAMES.has(name) || KINSHIP_CHARACTER_PATTERN.test(name) || DESCRIPTIVE_CHARACTER_PATTERN.test(name));
+}
+
+/**
+ * 过滤百度页面中的泛化角色描述（只用于 characterNames）。
+ * 另外剔除「小/老 + 正名后缀」的派生物：同份结果里已有另一角色或演员名等于该后缀，
+ * 或比后缀更长且以其结尾（如 朱美→小朱美、林三酒→小三酒、保安→老保安）。
+ * 演员名不参与过滤，仅作为正名参照。
+ */
+export function filterGenericCharacterNames(characterNames, actorNames = []) {
+  const characters = Array.isArray(characterNames) ? characterNames.filter(name => typeof name === 'string') : [];
+  const canonicalNames = new Set([...characters, ...(Array.isArray(actorNames) ? actorNames.filter(name => typeof name === 'string') : [])]);
+  const isDerivativeNickname = name => {
+    if (!/^[小老]/.test(name)) return false;
+    const rest = name.slice(1);
+    if (rest.length < 2) return false;
+    for (const canonical of canonicalNames) {
+      if (canonical === name) continue;
+      if (canonical === rest || (canonical.length > rest.length && canonical.endsWith(rest))) return true;
+    }
+    return false;
+  };
+  return characters.filter(name => !isGenericCharacterName(name) && !isDerivativeNickname(name));
+}
+
 
 /** Accept only this work's cast list; ignore synopsis, crew and actor biographies. */
 export function extractBaiduPersonMetadata(html, { title, year = '', mediaType = '', sourceUrl = '', trustTmdbRegion = false }) {
@@ -141,7 +188,7 @@ export function extractBaiduPersonMetadata(html, { title, year = '', mediaType =
     }
   }
   if (actorNames.size + characterNames.size === 0) throw new Error('百度百科没有可解析的中文演员角色表');
-  return { actorNames: [...actorNames], characterNames: [...characterNames], sourceUrl };
+  return { actorNames: [...actorNames], characterNames: filterGenericCharacterNames([...characterNames], [...actorNames]), sourceUrl };
 }
 
 // 只取已确认演员的身份字段，不把人物简介中的亲属、合作演员等姓名混入当前作品。
@@ -157,16 +204,118 @@ export function extractBaiduActorAliases(html, actorName) {
   return [...names];
 }
 
+const BAIDU_ATTEMPT_TIMEOUT_MS = 5000;
+const BAIDU_TOTAL_BUDGET_MS = 8000;
+const BAIDU_MAX_ATTEMPTS = 3;
+const BAIDU_RETRY_DELAYS_MS = [200, 500];
+const TRANSIENT_ERROR_CODES = new Set(['ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'EPIPE', 'EAI_AGAIN',
+  'ENOTFOUND', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET', 'UND_ERR_ABORTED', 'UND_ERR_CLOSED']);
+
+function errorHttpStatus(error) {
+  if (Number.isFinite(error?.status)) return error.status;
+  const match = /(?:HTTP error! status: |百度百科请求失败 \()(\d{3})\)?/.exec(String(error?.message || ''));
+  return match ? Number(match[1]) : 0;
+}
+
+// 只有网络异常/超时/中断、HTTP 429 与 5xx 值得重试；4xx 与语义错误由调用方直接失败。
+function isTransientBaiduError(error) {
+  if (!error) return false;
+  const status = errorHttpStatus(error);
+  if (status) return status === 429 || status >= 500;
+  if (error.name === 'AbortError' || error.name === 'TimeoutError') return true;
+  if (TRANSIENT_ERROR_CODES.has(error.code) || TRANSIENT_ERROR_CODES.has(error.cause?.code)) return true;
+  return /fetch failed|socket hang up|network|timed? ?out|aborted|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND/i.test(String(error.message || ''));
+}
+
+function waitForRetry(delayMs, signal) {
+  return new Promise(resolve => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, delayMs);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
+
 export async function getBaiduPersonMetadata(title, year = '', mediaType = '', { trustTmdbRegion = false } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
+  const deadline = Date.now() + BAIDU_TOTAL_BUDGET_MS;
+  const timer = setTimeout(() => controller.abort(), BAIDU_TOTAL_BUDGET_MS);
+  const headers = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36', 'Accept-Language': 'zh-CN,zh;q=0.9' };
+  // 单次尝试：独立尝试 controller + 硬超时；总预算到期或总 abort 时立即取消并拒绝，
+  // 即使底层 fetch 不响应 abort 也不会挂住整个流程。
+  const attemptOnce = (url, timeoutMs) => new Promise((resolve, reject) => {
+    let finished = false;
+    let attemptTimer = null;
+    const attempt = new AbortController();
+    const cleanup = () => {
+      if (attemptTimer) clearTimeout(attemptTimer);
+      controller.signal.removeEventListener('abort', onTotalAbort);
+    };
+    const finish = (settle, value) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      settle(value);
+    };
+    const onTotalAbort = () => {
+      attempt.abort();
+      const error = new Error('百度百科请求总预算已耗尽');
+      error.name = 'AbortError';
+      finish(reject, error);
+    };
+    if (controller.signal.aborted) {
+      onTotalAbort();
+      return;
+    }
+    controller.signal.addEventListener('abort', onTotalAbort, { once: true });
+    attemptTimer = setTimeout(() => {
+      const error = new Error(`百度百科单次请求超时 (${timeoutMs}ms)`);
+      error.name = 'TimeoutError';
+      attempt.abort();
+      finish(reject, error);
+    }, Math.max(1, timeoutMs));
+    httpGet(globals.makeProxyUrl(url), { timeout: Math.max(1, timeoutMs), signal: attempt.signal, headers })
+      .then(response => {
+        if (response.status !== 200) {
+          const error = new Error(`百度百科请求失败 (${response.status})`);
+          error.status = response.status;
+          finish(reject, error);
+          return;
+        }
+        finish(resolve, response.data);
+      })
+      .catch(error => finish(reject, error));
+  });
+  // 每次上游读取（主条目、消歧条目、演员详情）各自有限重试：最多 3 次尝试、退避 200ms/500ms，
+  // 且所有尝试共享整个 getBaiduPersonMetadata 的 8 秒总预算；总预算耗尽后不再重试。
   const read = async url => {
-    const response = await httpGet(globals.makeProxyUrl(url), {
-      timeout: 5000, signal: controller.signal,
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36', 'Accept-Language': 'zh-CN,zh;q=0.9' },
-    });
-    if (response.status !== 200) throw new Error(`百度百科请求失败 (${response.status})`);
-    return response.data;
+    let lastError = null;
+    for (let attempt = 1; attempt <= BAIDU_MAX_ATTEMPTS; attempt++) {
+      if (controller.signal.aborted) throw lastError || Object.assign(new Error('百度百科请求总预算已耗尽'), { name: 'AbortError' });
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw lastError || new Error('百度百科请求总预算已耗尽');
+      try {
+        return await attemptOnce(url, Math.min(BAIDU_ATTEMPT_TIMEOUT_MS, remaining));
+      } catch (error) {
+        lastError = error;
+        const delay = BAIDU_RETRY_DELAYS_MS[Math.min(attempt - 1, BAIDU_RETRY_DELAYS_MS.length - 1)];
+        const canRetry = attempt < BAIDU_MAX_ATTEMPTS && isTransientBaiduError(error)
+          && !controller.signal.aborted && Date.now() + delay < deadline;
+        if (!canRetry) throw error;
+        log('warn', `[system] [person-metadata] 百度百科请求失败（第 ${attempt} 次：${error.message || error.name}），${delay}ms 后重试`);
+        await waitForRetry(delay, controller.signal);
+        if (controller.signal.aborted) throw error;
+      }
+    }
+    throw lastError;
   };
   try {
     let url = `${BASE}/item/${encodeURIComponent(title)}`;
